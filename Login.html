@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <title>GSU Embakasi Academy ePortfolio</title>
+
+  <style>
+    body{
+      font-family: Arial, sans-serif;
+      background:#f4f6f9;
+      margin:0;
+      padding:20px;
+    }
+
+    .container{
+      max-width:400px;
+      margin:40px auto;
+      background:#fff;
+      padding:25px;
+      border-radius:12px;
+      box-shadow:0 0 10px rgba(0,0,0,.2);
+    }
+
+    h2,h3{
+      text-align:center;
+    }
+
+    input{
+      width:100%;
+      padding:12px;
+      margin-top:5px;
+      margin-bottom:15px;
+      font-size:16px;
+      box-sizing:border-box;
+    }
+
+    button{
+      width:100%;
+      padding:14px;
+      font-size:18px;
+      background:#0b57d0;
+      color:white;
+      border:none;
+      border-radius:8px;
+      cursor:pointer;
+    }
+
+    #message{
+      text-align:center;
+      margin-top:15px;
+      color:red;
+      font-weight:bold;
+    }
+  </style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h2>GSU Embakasi Academy</h2>
+<h3>ePortfolio Management System</h3>
+
+<label>Username</label>
+<input type="text" id="username">
+
+<label>Password</label>
+<input type="password" id="password">
+
+<button onclick="login()">Login</button>
+
+<p id="message"></p>
+<div id="loading" style="display:none;text-align:center;margin-top:15px;">
+  Authenticating...
+</div>
+</div>
+
+<script>
+
+function login(){
+
+  var username=document.getElementById("username").value;
+  var password=document.getElementById("password").value;
+document.getElementById("loading").style.display="block";
+document.getElementById("message").innerHTML="";
+  google.script.run
+
+.withSuccessHandler(function(result){
+
+    document.getElementById("loading").style.display="none";
+
+    document.getElementById("message").innerHTML=result.message;
+
+    if(result.success){
+
+        switch(result.role){
+
+            case "ICT_ADMIN":
+                window.location.href="ICTDashboard.html";
+                break;
+
+            case "SCHOOL_ADMIN":
+                window.location.href="AdminDashboard.html";
+                break;
+
+            case "TEACHER":
+                window.location.href="TeacherDashboard.html";
+                break;
+
+            case "LEARNER":
+                window.location.href="LearnerDashboard.html";
+                break;
+
+            case "PARENT":
+                window.location.href="ParentDashboard.html";
+                break;
+        }
+
+    }
+
+})
+
+.withFailureHandler(function(error){
+
+    document.getElementById("loading").style.display="none";
+
+    document.getElementById("message").innerHTML =
+    "Connection error. Please try again.";
+
+})
+
+.authenticateUser(username,password);
