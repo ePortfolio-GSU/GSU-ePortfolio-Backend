@@ -657,7 +657,9 @@ function getDashboardActionModule_(action) {
         getLearnerTransfers: "institutional_management",
         getLearnerEnrolments: "institutional_management",
 
-        academicAdministration: "academic_operations"
+        getLearningCentreData: "digital_learning_centre",
+manageLearningCentreTasks: "digital_learning_centre",
+academicAdministration: "academic_operations"
     };
 
     return mapping[action] || null;

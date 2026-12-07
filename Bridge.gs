@@ -376,12 +376,19 @@ case "getAdmissionApplications":
             () => getLearnerEnrolments(request)
         );
 
-    case "academicAdministration":
-        return captureBridgeAccess_(
-            request,
-            action,
-            () => academicAdministration(request)
-        );
+    case "manageLearningCentreTasks":
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => manageLearningCentreTasks(request)
+    );
+
+case "academicAdministration":
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => academicAdministration(request)
+    );
 
     default:
         return {
