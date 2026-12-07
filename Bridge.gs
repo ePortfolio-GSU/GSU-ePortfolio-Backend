@@ -376,7 +376,14 @@ case "getAdmissionApplications":
             () => getLearnerEnrolments(request)
         );
 
-    case "manageLearningCentreTasks":
+    case "getLearningCentreData":
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => getLearningCentreData(request)
+    );
+
+case "manageLearningCentreTasks":
     return captureBridgeAccess_(
         request,
         action,
