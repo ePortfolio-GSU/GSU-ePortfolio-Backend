@@ -248,22 +248,70 @@ function getAcademicAdministrationData(request) {
 
         /*
          * Administrators see the institutional learner register.
-         * Class Managers see learners in their allocated classes.
-         * Subject-only teachers do not receive full class rosters.
-         * Subject-specific learner visibility requires a verified
-         * learner-subject registration source.
+         * Class Managers see their allocated class registers.
+         * Learning Area Teachers see only learners whose registrations
+         * are VERIFIED for the teacher's allocated learning area.
          */
+        const subjectAssignments = admin
+            ? []
+            : myAssignments.filter(item =>
+                item.type === "SUBJECT_TEACHER"
+            );
+
+        const registrationSheet = getAcademicRegistrationsSheet_();
+
+        const registrationRows = registrationSheet.getLastRow() < 2
+            ? []
+            : registrationSheet.getRange(
+                2, 1, registrationSheet.getLastRow() - 1, 14
+            ).getValues();
+
+        const verifiedRegistrations = registrationRows.filter(row =>
+            String(row[9] || "").trim().toUpperCase() === "VERIFIED"
+        );
+
         const visibleLearners = admin
             ? learners
-            : learners.filter(learner =>
-                classManagerKeys.has(
-                    academicKey_(
-                        learner.grade,
-                        learner.className,
-                        learner.stream
-                    )
-                )
-            );
+            : learners.filter(learner => {
+                const learnerClassKey = academicKey_(
+                    learner.grade,
+                    learner.className,
+                    learner.stream
+                );
+
+                if (classManagerKeys.has(learnerClassKey)) {
+                    return true;
+                }
+
+                return subjectAssignments.some(assignment => {
+                    const sameClass = academicKey_(
+                        assignment.grade,
+                        assignment.className,
+                        assignment.stream
+                    ) === learnerClassKey;
+
+                    const sameYear =
+                        !assignment.academicYear ||
+                        assignment.academicYear === learner.academicYear;
+
+                    if (!sameClass || !sameYear) {
+                        return false;
+                    }
+
+                    return verifiedRegistrations.some(row =>
+                        String(row[1] || "").trim().toLowerCase() ===
+                            learner.username.toLowerCase() &&
+                        String(row[3] || "").trim().toLowerCase() ===
+                            String(assignment.subject || "").trim().toLowerCase() &&
+                        academicKey_(row[5], row[6], row[7]) ===
+                            learnerClassKey &&
+                        (
+                            !String(row[8] || "").trim() ||
+                            String(row[8]).trim() === learner.academicYear
+                        )
+                    );
+                });
+            });
 
         const groupsSheet = getAcademicGroupsSheet_();
         const groupLast = groupsSheet.getLastRow();
@@ -384,7 +432,11 @@ function getAcademicAdministrationData(request) {
                     .map(key => {
                         const group = gradeMap[grade][key];
 
-                        const classAssignments = assignments.filter(item =>
+                        const permittedAssignments = admin
+                            ? assignments
+                            : myAssignments;
+
+                        const classAssignments = permittedAssignments.filter(item =>
                             academicKey_(
                                 item.grade,
                                 item.className,
@@ -863,35 +915,7 @@ function saveLearnerDemographics(request) {
     }
 }
 
-function academicAdministration(request) {
-    request = request || {};
 
-    switch (String(request.operation || "")) {
-        case "getData":
-            return getAcademicAdministrationData(request);
-
-        case "saveAllocation":
-            return saveAcademicAllocation(request);
-
-        case "submitGroup":
-            return submitAcademicGroup(request);
-
-        case "reviewGroup":
-            return reviewAcademicGroup(request);
-
-        case "submitClassReport":
-            return submitAcademicClassReport(request);
-
-        case "saveDemographics":
-            return saveLearnerDemographics(request);
-
-        default:
-            return {
-                success: false,
-                message: "Unsupported Academic Administration operation."
-            };
-    }
-}
 
 /***************************************************************
  * GSU AEGIS — LEARNER ACADEMIC WORKSPACE
@@ -1354,9 +1378,10 @@ function getAcademicLearnerWorkspaceData_(session) {
     const groups = publishedGroups
         .filter(group => group.type !== "HOUSE")
         .map(group => {
-            const membership = memberships.find(item =>
-                item.groupId === group.id
-            );
+            const membership = memberships
+                .slice()
+                .reverse()
+                .find(item => item.groupId === group.id);
 
             return {
                 id: group.id,
