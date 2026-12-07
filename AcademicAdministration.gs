@@ -226,6 +226,10 @@ function getAcademicAdministrationData(request) {
             );
         }
 
+        /*
+         * Determine the classes managed by this administrator
+         * or by the currently authenticated Class Manager.
+         */
         const classManagerAssignments = admin
             ? assignments.filter(item =>
                 item.type === "CLASS_TEACHER"
@@ -244,13 +248,9 @@ function getAcademicAdministrationData(request) {
             )
         );
 
-        const learners = getAcademicLearnerRecords_();
-
         /*
-         * Administrators see the institutional learner register.
-         * Class Managers see their allocated class registers.
-         * Learning Area Teachers see only learners whose registrations
-         * are VERIFIED for the teacher's allocated learning area.
+         * Learning Area Teachers are restricted to their own
+         * allocated learning areas and class assignments.
          */
         const subjectAssignments = admin
             ? []
@@ -258,12 +258,35 @@ function getAcademicAdministrationData(request) {
                 item.type === "SUBJECT_TEACHER"
             );
 
+        /*
+         * Administrators and Class Managers need the institutional
+         * Learning Area catalogue to manage class offerings.
+         * Learning Area Teachers without Class Manager allocation
+         * do not receive this administrative catalogue.
+         */
+        const canManageOfferings =
+            admin ||
+            myAssignments.some(item =>
+                item.type === "CLASS_TEACHER"
+            );
+
+        const learners = getAcademicLearnerRecords_();
+
+        /*
+         * Learning Area Teachers only see learners with VERIFIED
+         * registrations for their allocated learning areas.
+         */
         const registrationSheet = getAcademicRegistrationsSheet_();
 
-        const registrationRows = registrationSheet.getLastRow() < 2
+        const registrationLastRow = registrationSheet.getLastRow();
+
+        const registrationRows = registrationLastRow < 2
             ? []
             : registrationSheet.getRange(
-                2, 1, registrationSheet.getLastRow() - 1, 14
+                2,
+                1,
+                registrationLastRow - 1,
+                14
             ).getValues();
 
         const verifiedRegistrations = registrationRows.filter(row =>
@@ -279,16 +302,27 @@ function getAcademicAdministrationData(request) {
                     learner.stream
                 );
 
+                /*
+                 * A Class Manager sees all learners in the
+                 * allocated class and stream.
+                 */
                 if (classManagerKeys.has(learnerClassKey)) {
                     return true;
                 }
 
+                /*
+                 * A Learning Area Teacher sees only learners
+                 * registered and verified for their allocation.
+                 */
                 return subjectAssignments.some(assignment => {
-                    const sameClass = academicKey_(
+                    const assignmentClassKey = academicKey_(
                         assignment.grade,
                         assignment.className,
                         assignment.stream
-                    ) === learnerClassKey;
+                    );
+
+                    const sameClass =
+                        assignmentClassKey === learnerClassKey;
 
                     const sameYear =
                         !assignment.academicYear ||
@@ -298,33 +332,65 @@ function getAcademicAdministrationData(request) {
                         return false;
                     }
 
-                    return verifiedRegistrations.some(row =>
-                        String(row[1] || "").trim().toLowerCase() ===
-                            learner.username.toLowerCase() &&
-                        String(row[3] || "").trim().toLowerCase() ===
-                            String(assignment.subject || "").trim().toLowerCase() &&
-                        academicKey_(row[5], row[6], row[7]) ===
-                            learnerClassKey &&
-                        (
+                    return verifiedRegistrations.some(row => {
+                        const sameLearner =
+                            String(row[1] || "")
+                                .trim()
+                                .toLowerCase() ===
+                            learner.username.toLowerCase();
+
+                        const sameLearningArea =
+                            String(row[3] || "")
+                                .trim()
+                                .toLowerCase() ===
+                            String(assignment.subject || "")
+                                .trim()
+                                .toLowerCase();
+
+                        const sameClassRegistration =
+                            academicKey_(
+                                row[5],
+                                row[6],
+                                row[7]
+                            ) === learnerClassKey;
+
+                        const sameAcademicYear =
                             !String(row[8] || "").trim() ||
-                            String(row[8]).trim() === learner.academicYear
-                        )
-                    );
+                            String(row[8]).trim() ===
+                                learner.academicYear;
+
+                        return (
+                            sameLearner &&
+                            sameLearningArea &&
+                            sameClassRegistration &&
+                            sameAcademicYear
+                        );
+                    });
                 });
             });
 
+        /*
+         * Retrieve academic groups.
+         * Administrators see institutional groups.
+         * Class Managers see groups belonging to their allocations.
+         */
         const groupsSheet = getAcademicGroupsSheet_();
         const groupLast = groupsSheet.getLastRow();
 
         const groupRows = groupLast < 2
             ? []
             : groupsSheet.getRange(
-                2, 1, groupLast - 1, 12
+                2,
+                1,
+                groupLast - 1,
+                12
             ).getValues();
 
         const groups = groupRows
             .filter(row => {
-                if (admin) return true;
+                if (admin) {
+                    return true;
+                }
 
                 const key = academicKey_(
                     row[3],
@@ -365,6 +431,10 @@ function getAcademicAdministrationData(request) {
                 };
             });
 
+        /*
+         * Build the grade, class and stream register from
+         * the learners visible to the authenticated user.
+         */
         const gradeMap = {};
 
         visibleLearners.forEach(learner => {
@@ -424,10 +494,14 @@ function getAcademicAdministrationData(request) {
             }
         });
 
+        /*
+         * Attach the relevant teacher allocations to each class.
+         */
         const gradeGroups = Object.keys(gradeMap)
             .sort()
             .map(grade => ({
                 grade: grade,
+
                 classes: Object.keys(gradeMap[grade])
                     .map(key => {
                         const group = gradeMap[grade][key];
@@ -436,13 +510,14 @@ function getAcademicAdministrationData(request) {
                             ? assignments
                             : myAssignments;
 
-                        const classAssignments = permittedAssignments.filter(item =>
-                            academicKey_(
-                                item.grade,
-                                item.className,
-                                item.stream
-                            ) === key
-                        );
+                        const classAssignments =
+                            permittedAssignments.filter(item =>
+                                academicKey_(
+                                    item.grade,
+                                    item.className,
+                                    item.stream
+                                ) === key
+                            );
 
                         return Object.assign({}, group, {
                             total: group.learners.length,
@@ -460,24 +535,49 @@ function getAcademicAdministrationData(request) {
                     })
             }));
 
+        /*
+         * Return the workspace data.
+         *
+         * ICT Administrators:
+         *   Institutional register, allocations, groups and catalogue.
+         *
+         * School Administrators:
+         *   Institutional register, allocations, groups and catalogue.
+         *
+         * Class Managers:
+         *   Allocated class register, relevant allocations, groups
+         *   and Learning Area catalogue.
+         *
+         * Learning Area Teachers:
+         *   Only their allocated class/learning-area register
+         *   and their own assignments.
+         */
         return {
             success: true,
             role: session.role,
             isAdministrator: admin,
             grades: gradeGroups,
-            subjects: admin ? getAcademicSubjects_() : [],
-            assignments: admin ? assignments : myAssignments,
+
+            subjects: canManageOfferings
+                ? getAcademicSubjects_()
+                : [],
+
+            assignments: admin
+                ? assignments
+                : myAssignments,
+
             groups: groups
         };
 
     } catch (error) {
         console.error(
-            "Academic Administration: " + error.message
+            "Academic Administration workspace retrieval failed:",
+            error
         );
 
         return {
             success: false,
-            message: error.message
+            message: "The Academic Administration workspace could not be loaded. Please try again or contact School Administration."
         };
     }
 }
