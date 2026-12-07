@@ -1588,9 +1588,14 @@ function createAcademicLearningAreaOffering(request) {
         }
 
     } catch (error) {
+        console.error(
+            "Academic offering creation failed:",
+            error
+        );
+
         return {
             success: false,
-            message: error.message
+            message: "The learning-area offering could not be created. Please verify your details or contact School Administration."
         };
     }
 }
@@ -1723,9 +1728,14 @@ function registerLearnerLearningArea(request) {
         }
 
     } catch (error) {
+        console.error(
+            "Learner learning-area registration failed:",
+            error
+        );
+
         return {
             success: false,
-            message: error.message
+            message: "Your registration could not be completed. Please try again or contact School Administration."
         };
     }
 }
@@ -1900,9 +1910,14 @@ function reviewLearnerLearningAreaRegistration(request) {
         }
 
     } catch (error) {
+        console.error(
+            "Learning-area registration review failed:",
+            error
+        );
+
         return {
             success: false,
-            message: error.message
+            message: "The registration review could not be completed. Please verify your authorization and try again."
         };
     }
 }
@@ -1998,9 +2013,14 @@ function requestLearnerLearningAreaDeregistration(request) {
         }
 
     } catch (error) {
+        console.error(
+            "Learner learning-area deregistration request failed:",
+            error
+        );
+
         return {
             success: false,
-            message: error.message
+            message: "Your deregistration request could not be completed. Please try again or contact School Administration."
         };
     }
 }
@@ -2140,9 +2160,14 @@ function requestAcademicGroupMembership(request) {
         }
 
     } catch (error) {
+        console.error(
+            "Academic group membership request failed:",
+            error
+        );
+
         return {
             success: false,
-            message: error.message
+            message: "Your membership request could not be completed. Please try again or contact School Administration."
         };
     }
 }
@@ -2285,9 +2310,14 @@ function reviewAcademicGroupMembership(request) {
         }
 
     } catch (error) {
+        console.error(
+            "Academic group membership review failed:",
+            error
+        );
+
         return {
             success: false,
-            message: error.message
+            message: "The membership review could not be completed. Please verify your authorization and try again."
         };
     }
 }
@@ -2301,55 +2331,91 @@ function reviewAcademicGroupMembership(request) {
 function academicAdministration(request) {
     request = request || {};
 
-    switch (String(request.operation || "")) {
+    let response;
 
-        case "getData": {
-            const session = getAcademicSession_(request);
+    try {
+        switch (String(request.operation || "")) {
 
-            if (session.role === ROLES.LEARNER) {
-                return getAcademicLearnerWorkspaceData_(session);
+            case "getData": {
+                const session = getAcademicSession_(request);
+
+                if (session.role === ROLES.LEARNER) {
+                    response = getAcademicLearnerWorkspaceData_(session);
+                } else {
+                    response = getAcademicAdministrationData(request);
+                }
+                break;
             }
 
-            return getAcademicAdministrationData(request);
+            case "saveAllocation":
+                response = saveAcademicAllocation(request);
+                break;
+
+            case "submitGroup":
+                response = submitAcademicGroup(request);
+                break;
+
+            case "reviewGroup":
+                response = reviewAcademicGroup(request);
+                break;
+
+            case "submitClassReport":
+                response = submitAcademicClassReport(request);
+                break;
+
+            case "saveDemographics":
+                response = saveLearnerDemographics(request);
+                break;
+
+            case "createOffering":
+                response = createAcademicLearningAreaOffering(request);
+                break;
+
+            case "registerLearningArea":
+                response = registerLearnerLearningArea(request);
+                break;
+
+            case "reviewRegistration":
+                response = reviewLearnerLearningAreaRegistration(request);
+                break;
+
+            case "requestDeregistration":
+                response = requestLearnerLearningAreaDeregistration(request);
+                break;
+
+            case "requestGroupMembership":
+                response = requestAcademicGroupMembership(request);
+                break;
+
+            case "reviewGroupMembership":
+                response = reviewAcademicGroupMembership(request);
+                break;
+
+            default:
+                return {
+                    success: false,
+                    message: "This request could not be completed."
+                };
         }
 
-        case "saveAllocation":
-            return saveAcademicAllocation(request);
-
-        case "submitGroup":
-            return submitAcademicGroup(request);
-
-        case "reviewGroup":
-            return reviewAcademicGroup(request);
-
-        case "submitClassReport":
-            return submitAcademicClassReport(request);
-
-        case "saveDemographics":
-            return saveLearnerDemographics(request);
-
-        case "createOffering":
-            return createAcademicLearningAreaOffering(request);
-
-        case "registerLearningArea":
-            return registerLearnerLearningArea(request);
-
-        case "reviewRegistration":
-            return reviewLearnerLearningAreaRegistration(request);
-
-        case "requestDeregistration":
-            return requestLearnerLearningAreaDeregistration(request);
-
-        case "requestGroupMembership":
-            return requestAcademicGroupMembership(request);
-
-        case "reviewGroupMembership":
-            return reviewAcademicGroupMembership(request);
-
-        default:
+        if (!response || response.success !== true) {
             return {
                 success: false,
-                message: "Unsupported Academic Administration operation."
+                message: "Your request could not be completed. Please try again or contact School Administration."
             };
+        }
+
+        return response;
+
+    } catch (error) {
+        console.error(
+            "Academic Administration dispatcher failure:",
+            error
+        );
+
+        return {
+            success: false,
+            message: "Your request could not be completed. Please try again or contact School Administration."
+        };
     }
 }
