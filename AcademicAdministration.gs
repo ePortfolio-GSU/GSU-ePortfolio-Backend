@@ -193,33 +193,64 @@ function getAcademicAdministrationData(request) {
         const session = getAcademicSession_(request);
         const admin = isAcademicAdministrator_(session);
 
-        const learners = getAcademicLearnerRecords_();
+        if (
+            !admin &&
+            session.role !== ROLES.TEACHER
+        ) {
+            throw new Error(
+                "This workspace is not available to your role."
+            );
+        }
+
+        const username = String(session.username || "")
+            .trim()
+            .toLowerCase();
+
         const assignments = getAcademicTeacherAssignments_();
 
         const myAssignments = assignments.filter(item =>
-            item.teacherUsername.toLowerCase() ===
-            session.username.toLowerCase()
+            String(item.teacherUsername || "")
+                .trim()
+                .toLowerCase() === username
         );
 
-        let visibleLearners = learners;
+        if (!admin && myAssignments.length === 0) {
+            throw new Error(
+                "You have no active Academic Administration allocation."
+            );
+        }
 
-        if (!admin) {
-            if (session.role !== ROLES.TEACHER) {
-                throw new Error("This workspace is not available to your role.");
-            }
-
-            const permittedKeys = new Set(
-                myAssignments.map(item =>
-                    academicKey_(
-                        item.grade,
-                        item.className,
-                        item.stream
-                    )
-                )
+        const classManagerAssignments = admin
+            ? assignments.filter(item =>
+                item.type === "CLASS_TEACHER"
+            )
+            : myAssignments.filter(item =>
+                item.type === "CLASS_TEACHER"
             );
 
-            visibleLearners = learners.filter(learner =>
-                permittedKeys.has(
+        const classManagerKeys = new Set(
+            classManagerAssignments.map(item =>
+                academicKey_(
+                    item.grade,
+                    item.className,
+                    item.stream
+                )
+            )
+        );
+
+        const learners = getAcademicLearnerRecords_();
+
+        /*
+         * Administrators see the institutional learner register.
+         * Class Managers see learners in their allocated classes.
+         * Subject-only teachers do not receive full class rosters.
+         * Subject-specific learner visibility requires a verified
+         * learner-subject registration source.
+         */
+        const visibleLearners = admin
+            ? learners
+            : learners.filter(learner =>
+                classManagerKeys.has(
                     academicKey_(
                         learner.grade,
                         learner.className,
@@ -227,41 +258,75 @@ function getAcademicAdministrationData(request) {
                     )
                 )
             );
-        }
 
         const groupsSheet = getAcademicGroupsSheet_();
         const groupLast = groupsSheet.getLastRow();
-        const groups = groupLast < 2 ? [] :
-            groupsSheet.getRange(
+
+        const groupRows = groupLast < 2
+            ? []
+            : groupsSheet.getRange(
                 2, 1, groupLast - 1, 12
-            ).getValues()
-            .filter(row =>
-                admin ||
-                myAssignments.some(item =>
-                    academicKey_(item.grade, item.className, item.stream) ===
-                    academicKey_(row[3], row[4], row[5])
-                )
-            )
-            .map(row => ({
-                id: String(row[0]),
-                type: String(row[1]),
-                name: String(row[2]),
-                grade: String(row[3]),
-                className: String(row[4]),
-                stream: String(row[5]),
-                members: JSON.parse(String(row[6] || "[]")),
-                status: String(row[7])
-            }));
+            ).getValues();
+
+        const groups = groupRows
+            .filter(row => {
+                if (admin) return true;
+
+                const key = academicKey_(
+                    row[3],
+                    row[4],
+                    row[5]
+                );
+
+                return classManagerKeys.has(key);
+            })
+            .map(row => {
+                let members = [];
+
+                try {
+                    const parsed = JSON.parse(
+                        String(row[6] || "[]")
+                    );
+
+                    members = Array.isArray(parsed)
+                        ? parsed
+                        : [];
+
+                } catch (error) {
+                    console.error(
+                        "Invalid MembersJSON for academic group " +
+                        String(row[0] || "")
+                    );
+                }
+
+                return {
+                    id: String(row[0] || ""),
+                    type: String(row[1] || ""),
+                    name: String(row[2] || ""),
+                    grade: String(row[3] || ""),
+                    className: String(row[4] || ""),
+                    stream: String(row[5] || ""),
+                    members: members,
+                    status: String(row[7] || "")
+                };
+            });
 
         const gradeMap = {};
 
         visibleLearners.forEach(learner => {
-            const grade = learner.grade || "Unspecified";
+            const grade = String(
+                learner.grade || "Unspecified"
+            ).trim();
+
             const key = academicKey_(
-                grade, learner.className, learner.stream
+                grade,
+                learner.className,
+                learner.stream
             );
 
-            if (!gradeMap[grade]) gradeMap[grade] = {};
+            if (!gradeMap[grade]) {
+                gradeMap[grade] = {};
+            }
 
             if (!gradeMap[grade][key]) {
                 gradeMap[grade][key] = {
@@ -278,40 +343,64 @@ function getAcademicAdministrationData(request) {
             }
 
             const group = gradeMap[grade][key];
+
             group.learners.push(learner);
 
-            const gender = learner.gender.toLowerCase();
+            const gender = String(
+                learner.gender || "Unspecified"
+            ).trim().toLowerCase();
 
-            if (gender === "male") group.male++;
-            else if (gender === "female") group.female++;
-            else if (gender !== "unspecified") group.other++;
-            else group.unspecifiedGender++;
+            if (gender === "male") {
+                group.male++;
+            } else if (gender === "female") {
+                group.female++;
+            } else if (
+                gender === "unspecified" ||
+                !gender
+            ) {
+                group.unspecifiedGender++;
+            } else {
+                group.other++;
+            }
 
-            if (learner.specialCases.trim()) {
+            if (
+                String(learner.specialCases || "").trim()
+            ) {
                 group.specialCases++;
             }
         });
 
-        const gradeGroups = Object.keys(gradeMap).sort().map(grade => ({
-            grade: grade,
-            classes: Object.keys(gradeMap[grade]).map(key => {
-                const group = gradeMap[grade][key];
+        const gradeGroups = Object.keys(gradeMap)
+            .sort()
+            .map(grade => ({
+                grade: grade,
+                classes: Object.keys(gradeMap[grade])
+                    .map(key => {
+                        const group = gradeMap[grade][key];
 
-                const classAssignments = assignments.filter(item =>
-                    academicKey_(item.grade, item.className, item.stream) === key
-                );
+                        const classAssignments = assignments.filter(item =>
+                            academicKey_(
+                                item.grade,
+                                item.className,
+                                item.stream
+                            ) === key
+                        );
 
-                return Object.assign(group, {
-                    total: group.learners.length,
-                    classTeacher: classAssignments.find(item =>
-                        item.type === "CLASS_TEACHER"
-                    ) || null,
-                    subjectTeachers: classAssignments.filter(item =>
-                        item.type === "SUBJECT_TEACHER"
-                    )
-                });
-            })
-        }));
+                        return Object.assign({}, group, {
+                            total: group.learners.length,
+
+                            classTeacher:
+                                classAssignments.find(item =>
+                                    item.type === "CLASS_TEACHER"
+                                ) || null,
+
+                            subjectTeachers:
+                                classAssignments.filter(item =>
+                                    item.type === "SUBJECT_TEACHER"
+                                )
+                        });
+                    })
+            }));
 
         return {
             success: true,
@@ -324,7 +413,10 @@ function getAcademicAdministrationData(request) {
         };
 
     } catch (error) {
-        console.error("Academic Administration: " + error.message);
+        console.error(
+            "Academic Administration: " + error.message
+        );
+
         return {
             success: false,
             message: error.message
@@ -339,32 +431,47 @@ function saveAcademicAllocation(request) {
         const session = getAcademicSession_(request);
 
         if (!isAcademicAdministrator_(session)) {
-            throw new Error("Only authorised administrators may allocate teachers.");
+            throw new Error(
+                "Only authorised administrators may allocate teachers."
+            );
         }
 
         const data = request.data || {};
+
         const grade = validateInstitutionalText_(
             data.grade, "Grade", 60, true
         );
+
         const className = validateInstitutionalText_(
             data.className, "Class", 60, true
         );
+
         const stream = validateInstitutionalText_(
             data.stream, "Stream", 60, false
         );
+
         const year = validateInstitutionalText_(
             data.academicYear, "Academic year", 30, true
         );
+
         const type = cleanInput(data.type).toUpperCase();
-        const subject = validateInstitutionalText_(
+
+        let subject = validateInstitutionalText_(
             data.subject || "", "Subject", 150, false
         );
+
         const teacherUsername = validateInstitutionalText_(
             data.teacherUsername, "Teacher username", 60, true
         );
 
         if (!["CLASS_TEACHER", "SUBJECT_TEACHER"].includes(type)) {
             throw new Error("Invalid teacher allocation type.");
+        }
+
+        if (type === "CLASS_TEACHER" && subject) {
+            throw new Error(
+                "A Class Manager allocation must not contain a learning area."
+            );
         }
 
         if (type === "SUBJECT_TEACHER" && !subject) {
@@ -374,6 +481,7 @@ function saveAcademicAllocation(request) {
         const teacher = getInstitutionalUser_(teacherUsername);
 
         if (
+            !teacher ||
             teacher.role !== ROLES.TEACHER ||
             teacher.status !== ACCOUNT_STATUS.ACTIVE
         ) {
@@ -381,14 +489,20 @@ function saveAcademicAllocation(request) {
         }
 
         if (type === "SUBJECT_TEACHER") {
-            const offered = getAcademicSubjects_().some(item =>
-                item.name.toLowerCase() === subject.toLowerCase() ||
-                item.code.toLowerCase() === subject.toLowerCase()
+            const offeredSubject = getAcademicSubjects_().find(item =>
+                String(item.name || "").trim().toLowerCase() ===
+                    subject.toLowerCase() ||
+                String(item.code || "").trim().toLowerCase() ===
+                    subject.toLowerCase()
             );
 
-            if (!offered) {
-                throw new Error("The selected subject is not registered as an offered subject.");
+            if (!offeredSubject) {
+                throw new Error(
+                    "The selected subject is not registered as an offered subject."
+                );
             }
+
+            subject = String(offeredSubject.name).trim();
         }
 
         lock = LockService.getScriptLock();
@@ -396,39 +510,70 @@ function saveAcademicAllocation(request) {
 
         const sheet = getAcademicAllocationsSheet_();
         const last = sheet.getLastRow();
-        const rows = last < 2 ? [] :
-            sheet.getRange(2, 1, last - 1, 12).getValues();
 
-        const sameAssignment = row =>
-            String(row[1]).toLowerCase() === grade.toLowerCase() &&
-            String(row[2]).toLowerCase() === className.toLowerCase() &&
-            String(row[3]).toLowerCase() === stream.toLowerCase() &&
-            String(row[4]) === year &&
-            String(row[5]) === type &&
-            String(row[6]).toLowerCase() === subject.toLowerCase();
+        const rows = last < 2
+            ? []
+            : sheet.getRange(
+                2, 1, last - 1, 12
+            ).getValues();
 
-        const existingIndex = rows.findIndex(row =>
-            sameAssignment(row) &&
-            String(row[8]).toUpperCase() === "ACTIVE"
-        );
+        const existingIndex = rows.findIndex(row => {
+            const sameClass =
+                String(row[1] || "").trim().toLowerCase() ===
+                    grade.toLowerCase() &&
+                String(row[2] || "").trim().toLowerCase() ===
+                    className.toLowerCase() &&
+                String(row[3] || "").trim().toLowerCase() ===
+                    stream.toLowerCase() &&
+                String(row[4] || "").trim() === year &&
+                String(row[5] || "").trim() === type;
+
+            if (!sameClass) {
+                return false;
+            }
+
+            if (type === "SUBJECT_TEACHER") {
+                return String(row[6] || "").trim().toLowerCase() ===
+                    subject.toLowerCase();
+            }
+
+            return true;
+        });
 
         const timestamp = new Date();
 
-        if (existingIndex >= 0) {
-            const rowNumber = existingIndex + 2;
-            sheet.getRange(rowNumber, 8, 1, 5)
+        if (
+            existingIndex >= 0 &&
+            String(rows[existingIndex][8] || "")
+                .trim()
+                .toUpperCase() === "ACTIVE"
+        ) {
+            const existingRow = rows[existingIndex];
+
+            sheet.getRange(existingIndex + 2, 7, 1, 6)
                 .setValues([[
+                    subject,
                     teacher.username,
                     "ACTIVE",
-                    rows[existingIndex][9],
-                    rows[existingIndex][10],
+                    existingRow[9],
+                    existingRow[10],
                     timestamp
                 ]]);
+
         } else {
             sheet.appendRow([
-                Utilities.getUuid(), grade, className, stream,
-                year, type, subject, teacher.username,
-                "ACTIVE", session.username, timestamp, timestamp
+                Utilities.getUuid(),
+                grade,
+                className,
+                stream,
+                year,
+                type,
+                subject,
+                teacher.username,
+                "ACTIVE",
+                session.username,
+                timestamp,
+                timestamp
             ]);
         }
 
@@ -436,7 +581,9 @@ function saveAcademicAllocation(request) {
             session.username,
             session.role,
             "ACADEMIC_TEACHER_ALLOCATION: " + teacher.username,
-            "SUCCESS", "", ""
+            "SUCCESS",
+            "",
+            ""
         );
 
         return {
@@ -445,9 +592,15 @@ function saveAcademicAllocation(request) {
         };
 
     } catch (error) {
-        return { success: false, message: error.message };
+        return {
+            success: false,
+            message: error.message
+        };
+
     } finally {
-        if (lock && lock.hasLock()) lock.releaseLock();
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
     }
 }
 
@@ -725,6 +878,1442 @@ function academicAdministration(request) {
 
         case "saveDemographics":
             return saveLearnerDemographics(request);
+
+        default:
+            return {
+                success: false,
+                message: "Unsupported Academic Administration operation."
+            };
+    }
+}
+
+/***************************************************************
+ * GSU AEGIS — LEARNER ACADEMIC WORKSPACE
+ * Secure learner records, learning-area registration,
+ * registration history and club/society membership.
+ ***************************************************************/
+
+const ACADEMIC_LEARNER_CONFIG_ = {
+    OFFERINGS: "AcademicLearningAreaOfferings",
+    REGISTRATIONS: "AcademicLearningAreaRegistrations",
+    REGISTRATION_HISTORY: "AcademicRegistrationHistory",
+    MEMBERSHIPS: "AcademicGroupMemberships",
+    MEMBERSHIP_HISTORY: "AcademicMembershipHistory"
+};
+
+
+/* =============================================================
+   WORKFLOW SHEETS
+============================================================= */
+
+function getAcademicWorkflowSheet_(name, headers) {
+    const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+    let sheet = ss.getSheetByName(name);
+
+    if (!sheet) {
+        sheet = ss.insertSheet(name);
+        sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+        return sheet;
+    }
+
+    if (sheet.getMaxColumns() < headers.length) {
+        sheet.insertColumnsAfter(
+            sheet.getMaxColumns(),
+            headers.length - sheet.getMaxColumns()
+        );
+    }
+
+    const existing = sheet.getRange(
+        1, 1, 1, headers.length
+    ).getDisplayValues()[0];
+
+    headers.forEach((header, index) => {
+        if (String(existing[index] || "").trim() !== header) {
+            throw new Error(
+                "Academic workflow schema conflict in " + name +
+                ". Expected column: " + header
+            );
+        }
+    });
+
+    return sheet;
+}
+
+
+function getAcademicOfferingsSheet_() {
+    return getAcademicWorkflowSheet_(
+        ACADEMIC_LEARNER_CONFIG_.OFFERINGS,
+        [
+            "OfferingID",
+            "LearningAreaID",
+            "LearningAreaName",
+            "Grade",
+            "ClassName",
+            "Stream",
+            "AcademicYear",
+            "Category",
+            "Status",
+            "CreatedBy",
+            "CreatedAt",
+            "UpdatedAt"
+        ]
+    );
+}
+
+
+function getAcademicRegistrationsSheet_() {
+    return getAcademicWorkflowSheet_(
+        ACADEMIC_LEARNER_CONFIG_.REGISTRATIONS,
+        [
+            "RegistrationID",
+            "Username",
+            "LearningAreaID",
+            "LearningAreaName",
+            "OfferingID",
+            "Grade",
+            "ClassName",
+            "Stream",
+            "AcademicYear",
+            "Status",
+            "RequestedAt",
+            "ReviewedBy",
+            "ReviewedAt",
+            "ReviewNote"
+        ]
+    );
+}
+
+
+function getAcademicRegistrationHistorySheet_() {
+    return getAcademicWorkflowSheet_(
+        ACADEMIC_LEARNER_CONFIG_.REGISTRATION_HISTORY,
+        [
+            "EventID",
+            "RegistrationID",
+            "Username",
+            "LearningAreaID",
+            "EventType",
+            "PreviousStatus",
+            "NewStatus",
+            "Note",
+            "ActorUsername",
+            "ActorRole",
+            "EventAt"
+        ]
+    );
+}
+
+
+function getAcademicMembershipsSheet_() {
+    return getAcademicWorkflowSheet_(
+        ACADEMIC_LEARNER_CONFIG_.MEMBERSHIPS,
+        [
+            "MembershipID",
+            "GroupID",
+            "Username",
+            "Status",
+            "RequestedAt",
+            "ReviewedBy",
+            "ReviewedAt",
+            "ReviewNote"
+        ]
+    );
+}
+
+
+function getAcademicMembershipHistorySheet_() {
+    return getAcademicWorkflowSheet_(
+        ACADEMIC_LEARNER_CONFIG_.MEMBERSHIP_HISTORY,
+        [
+            "EventID",
+            "MembershipID",
+            "GroupID",
+            "Username",
+            "EventType",
+            "PreviousStatus",
+            "NewStatus",
+            "Note",
+            "ActorUsername",
+            "ActorRole",
+            "EventAt"
+        ]
+    );
+}
+
+
+function academicDateValue_(value) {
+    return value instanceof Date
+        ? value.toISOString()
+        : String(value || "");
+}
+
+
+function academicAppendRegistrationEvent_(
+    registration,
+    eventType,
+    previousStatus,
+    newStatus,
+    note,
+    session
+) {
+    getAcademicRegistrationHistorySheet_().appendRow([
+        Utilities.getUuid(),
+        registration.id,
+        registration.username,
+        registration.learningAreaId,
+        eventType,
+        previousStatus || "",
+        newStatus || "",
+        note || "",
+        session.username,
+        session.role,
+        new Date()
+    ]);
+}
+
+
+function academicAppendMembershipEvent_(
+    membership,
+    eventType,
+    previousStatus,
+    newStatus,
+    note,
+    session
+) {
+    getAcademicMembershipHistorySheet_().appendRow([
+        Utilities.getUuid(),
+        membership.id,
+        membership.groupId,
+        membership.username,
+        eventType,
+        previousStatus || "",
+        newStatus || "",
+        note || "",
+        session.username,
+        session.role,
+        new Date()
+    ]);
+}
+
+
+/* =============================================================
+   AUTHENTICATED LEARNER IDENTITY
+============================================================= */
+
+function getAcademicCurrentLearner_(username) {
+    const account = getInstitutionalUser_(username);
+
+    if (
+        account.role !== ROLES.LEARNER ||
+        account.status !== ACCOUNT_STATUS.ACTIVE
+    ) {
+        throw new Error("An active learner account is required.");
+    }
+
+    const sheet = getLearnerEnrolmentsSheet_();
+
+    if (sheet.getLastRow() < 2) {
+        throw new Error("No active learner enrolment was found.");
+    }
+
+    const rows = sheet.getRange(
+        2, 1, sheet.getLastRow() - 1, 9
+    ).getValues();
+
+    const matches = rows.filter(row =>
+        String(row[1] || "").trim().toLowerCase() ===
+            account.username.toLowerCase() &&
+        String(row[6] || "").trim().toUpperCase() === "ACTIVE"
+    );
+
+    if (matches.length !== 1) {
+        throw new Error(
+            matches.length
+                ? "Multiple active enrolments exist. School Administration must reconcile this learner's records."
+                : "No active learner enrolment was found."
+        );
+    }
+
+    const row = matches[0];
+    const profiles = getUserProfileStorageIndex_();
+    const stored = profiles[account.username.toLowerCase()] || {};
+    const profile = stored.profileData || {};
+    const externalProfiles = getLearnerProfileIndex_();
+    const external = externalProfiles[account.username.toLowerCase()] || {};
+
+    const grade = String(
+        profile.grade || external.grade || ""
+    ).trim();
+
+    if (!grade) {
+        throw new Error(
+            "Your grade is missing from your learner profile. Contact School Administration."
+        );
+    }
+
+    return {
+        username: account.username,
+        fullName: account.fullName,
+        grade: grade,
+        className: String(row[3] || ""),
+        stream: String(row[4] || ""),
+        academicYear: String(row[5] || ""),
+        enrolmentId: String(row[0] || "")
+    };
+}
+
+
+/* =============================================================
+   ACTIVE LEARNING-AREA OFFERINGS
+============================================================= */
+
+function getAcademicOfferingRecords_() {
+    const sheet = getAcademicOfferingsSheet_();
+
+    if (sheet.getLastRow() < 2) return [];
+
+    return sheet.getRange(
+        2, 1, sheet.getLastRow() - 1, 12
+    ).getValues()
+    .filter(row =>
+        String(row[8] || "").toUpperCase() === "ACTIVE"
+    )
+    .map(row => ({
+        id: String(row[0]),
+        learningAreaId: String(row[1]),
+        learningArea: String(row[2]),
+        grade: String(row[3]),
+        className: String(row[4]),
+        stream: String(row[5]),
+        academicYear: String(row[6]),
+        category: String(row[7])
+    }));
+}
+
+
+/* =============================================================
+   LEARNER WORKSPACE DATA
+============================================================= */
+
+function getAcademicLearnerWorkspaceData_(session) {
+    const learner = getAcademicCurrentLearner_(session.username);
+
+    const assignments = getAcademicTeacherAssignments_().filter(item =>
+        academicKey_(
+            item.grade,
+            item.className,
+            item.stream
+        ) === academicKey_(
+            learner.grade,
+            learner.className,
+            learner.stream
+        ) &&
+        (
+            !item.academicYear ||
+            item.academicYear === learner.academicYear
+        )
+    );
+
+    const classManager = assignments.find(item =>
+        item.type === "CLASS_TEACHER"
+    ) || null;
+
+    const learningAreaTeachers = assignments.filter(item =>
+        item.type === "SUBJECT_TEACHER"
+    );
+
+    const offerings = getAcademicOfferingRecords_().filter(item =>
+        item.grade.toLowerCase() === learner.grade.toLowerCase() &&
+        (!item.className ||
+            item.className.toLowerCase() === learner.className.toLowerCase()) &&
+        (!item.stream ||
+            item.stream.toLowerCase() === learner.stream.toLowerCase()) &&
+        (!item.academicYear ||
+            item.academicYear === learner.academicYear)
+    );
+
+    const registrationSheet = getAcademicRegistrationsSheet_();
+
+    const registrationRows = registrationSheet.getLastRow() < 2
+        ? []
+        : registrationSheet.getRange(
+            2, 1, registrationSheet.getLastRow() - 1, 14
+        ).getValues();
+
+    const registrations = registrationRows
+        .filter(row =>
+            String(row[1] || "").toLowerCase() ===
+            learner.username.toLowerCase()
+        )
+        .map(row => ({
+            id: String(row[0]),
+            learningAreaId: String(row[2]),
+            learningArea: String(row[3]),
+            offeringId: String(row[4]),
+            grade: String(row[5]),
+            className: String(row[6]),
+            stream: String(row[7]),
+            academicYear: String(row[8]),
+            status: String(row[9]),
+            requestedAt: academicDateValue_(row[10]),
+            reviewedBy: String(row[11] || ""),
+            reviewedAt: academicDateValue_(row[12]),
+            reviewNote: String(row[13] || "")
+        }));
+
+    const historySheet = getAcademicRegistrationHistorySheet_();
+
+    const registrationHistory = historySheet.getLastRow() < 2
+        ? []
+        : historySheet.getRange(
+            2, 1, historySheet.getLastRow() - 1, 11
+        ).getValues()
+        .filter(row =>
+            String(row[2] || "").toLowerCase() ===
+            learner.username.toLowerCase()
+        )
+        .map(row => ({
+            registrationId: String(row[1]),
+            learningAreaId: String(row[3]),
+            eventType: String(row[4]),
+            previousStatus: String(row[5]),
+            status: String(row[6]),
+            note: String(row[7]),
+            actor: String(row[8]),
+            actorRole: String(row[9]),
+            date: academicDateValue_(row[10])
+        }));
+
+    const groupSheet = getAcademicGroupsSheet_();
+
+    const groupRows = groupSheet.getLastRow() < 2
+        ? []
+        : groupSheet.getRange(
+            2, 1, groupSheet.getLastRow() - 1, 12
+        ).getValues();
+
+    const publishedGroups = groupRows
+        .filter(row =>
+            String(row[7] || "").toUpperCase() === "APPROVED" &&
+            ["CLUB", "SOCIETY", "HOUSE"].includes(
+                String(row[1] || "").toUpperCase()
+            ) &&
+            academicKey_(row[3], row[4], row[5]) ===
+                academicKey_(
+                    learner.grade,
+                    learner.className,
+                    learner.stream
+                )
+        )
+        .map(row => ({
+            id: String(row[0]),
+            type: String(row[1]),
+            name: String(row[2]),
+            grade: String(row[3]),
+            className: String(row[4]),
+            stream: String(row[5]),
+            originalMembers: (() => {
+                try {
+                    const parsed = JSON.parse(String(row[6] || "[]"));
+                    return Array.isArray(parsed) ? parsed : [];
+                } catch (error) {
+                    return [];
+                }
+            })()
+        }));
+
+    const membershipSheet = getAcademicMembershipsSheet_();
+
+    const membershipRows = membershipSheet.getLastRow() < 2
+        ? []
+        : membershipSheet.getRange(
+            2, 1, membershipSheet.getLastRow() - 1, 8
+        ).getValues();
+
+    const memberships = membershipRows
+        .filter(row =>
+            String(row[2] || "").toLowerCase() ===
+            learner.username.toLowerCase()
+        )
+        .map(row => ({
+            id: String(row[0]),
+            groupId: String(row[1]),
+            status: String(row[3]),
+            requestedAt: academicDateValue_(row[4]),
+            reviewedBy: String(row[5] || ""),
+            reviewedAt: academicDateValue_(row[6]),
+            reviewNote: String(row[7] || "")
+        }));
+
+    const groups = publishedGroups
+        .filter(group => group.type !== "HOUSE")
+        .map(group => {
+            const membership = memberships.find(item =>
+                item.groupId === group.id
+            );
+
+            return {
+                id: group.id,
+                type: group.type,
+                name: group.name,
+                membershipId: membership ? membership.id : "",
+                membershipStatus: membership
+                    ? membership.status
+                    : "NOT_JOINED"
+            };
+        });
+
+    const house = publishedGroups.find(group =>
+        group.type === "HOUSE" &&
+        group.originalMembers.some(member =>
+            String(member).toLowerCase() ===
+            learner.username.toLowerCase()
+        )
+    ) || null;
+
+    const relevantTeachers = registrations
+        .filter(item => item.status === "VERIFIED")
+        .map(registration => {
+            const allocation = learningAreaTeachers.find(item =>
+                item.subject.toLowerCase() ===
+                registration.learningArea.toLowerCase()
+            );
+
+            return {
+                learningArea: registration.learningArea,
+                teacherUsername: allocation
+                    ? allocation.teacherUsername
+                    : "",
+                allocationAvailable: Boolean(allocation)
+            };
+        });
+
+    return {
+        success: true,
+        role: ROLES.LEARNER,
+        isAdministrator: false,
+        learner: learner,
+
+        classManager: classManager
+            ? {
+                username: classManager.teacherUsername,
+                grade: classManager.grade,
+                className: classManager.className,
+                stream: classManager.stream
+            }
+            : null,
+
+        learningAreaTeachers: relevantTeachers,
+        offerings: offerings,
+        registrations: registrations,
+        registrationHistory: registrationHistory,
+        groups: groups,
+        memberships: memberships,
+
+        house: house
+            ? {
+                id: house.id,
+                name: house.name
+            }
+            : null,
+
+        progress: {
+            available: false,
+            reason: "Verified assessment results are not yet exposed to Academic Administration by the LMS or AAARS backend."
+        }
+    };
+}
+
+
+/* =============================================================
+   CREATE LEARNING-AREA OFFERING
+============================================================= */
+
+function createAcademicLearningAreaOffering(request) {
+    try {
+        const session = getAcademicSession_(request);
+        const data = request.data || {};
+
+        const grade = validateInstitutionalText_(
+            data.grade, "Grade", 60, true
+        );
+
+        const className = validateInstitutionalText_(
+            data.className || "", "Class", 60, false
+        );
+
+        const stream = validateInstitutionalText_(
+            data.stream || "", "Stream", 60, false
+        );
+
+        const academicYear = validateInstitutionalText_(
+            data.academicYear, "Academic year", 30, true
+        );
+
+        const learningAreaId = validateInstitutionalText_(
+            data.learningAreaId, "Learning area", 100, true
+        );
+
+        const category = cleanInput(data.category).toUpperCase();
+
+        if (!["COMPULSORY", "ELECTIVE"].includes(category)) {
+            throw new Error("Select COMPULSORY or ELECTIVE.");
+        }
+
+        const learningArea = getAcademicSubjects_().find(item =>
+            item.id === learningAreaId
+        );
+
+        if (!learningArea) {
+            throw new Error(
+                "Select an active learning area from the institutional catalogue."
+            );
+        }
+
+        if (!isAcademicAdministrator_(session)) {
+            if (session.role !== ROLES.TEACHER) {
+                throw new Error("You are not authorised to create offerings.");
+            }
+
+            const authorised = getAcademicTeacherAssignments_().some(item =>
+                item.type === "CLASS_TEACHER" &&
+                item.teacherUsername.toLowerCase() ===
+                    session.username.toLowerCase() &&
+                academicKey_(
+                    item.grade,
+                    item.className,
+                    item.stream
+                ) === academicKey_(grade, className, stream)
+            );
+
+            if (!authorised) {
+                throw new Error(
+                    "Only the allocated Class Manager may create offerings for this class."
+                );
+            }
+        }
+
+        const lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        try {
+            const sheet = getAcademicOfferingsSheet_();
+
+            const rows = sheet.getLastRow() < 2
+                ? []
+                : sheet.getRange(
+                    2, 1, sheet.getLastRow() - 1, 12
+                ).getValues();
+
+            const duplicate = rows.some(row =>
+                String(row[1]) === learningAreaId &&
+                academicKey_(row[3], row[4], row[5]) ===
+                    academicKey_(grade, className, stream) &&
+                String(row[6]) === academicYear &&
+                String(row[7]).toUpperCase() === category &&
+                String(row[8]).toUpperCase() === "ACTIVE"
+            );
+
+            if (duplicate) {
+                throw new Error(
+                    "This learning-area offering already exists."
+                );
+            }
+
+            const id = Utilities.getUuid();
+
+            sheet.appendRow([
+                id,
+                learningArea.id,
+                learningArea.name,
+                grade,
+                className,
+                stream,
+                academicYear,
+                category,
+                "ACTIVE",
+                session.username,
+                new Date(),
+                new Date()
+            ]);
+
+            writeAuditLog(
+                session.username,
+                session.role,
+                "ACADEMIC_OFFERING_CREATED: " + id,
+                "SUCCESS",
+                "",
+                ""
+            );
+
+            return {
+                success: true,
+                offeringId: id,
+                message: "Learning-area offering published."
+            };
+
+        } finally {
+            lock.releaseLock();
+        }
+
+    } catch (error) {
+        return {
+            success: false,
+            message: error.message
+        };
+    }
+}
+
+
+/* =============================================================
+   LEARNER REGISTRATION
+============================================================= */
+
+function registerLearnerLearningArea(request) {
+    try {
+        const session = getAcademicSession_(request);
+
+        if (session.role !== ROLES.LEARNER) {
+            throw new Error(
+                "Only learners may submit their own registrations."
+            );
+        }
+
+        const learner = getAcademicCurrentLearner_(session.username);
+
+        const offeringId = validateInstitutionalText_(
+            request.offeringId,
+            "Offering",
+            100,
+            true
+        );
+
+        const offering = getAcademicOfferingRecords_().find(item =>
+            item.id === offeringId
+        );
+
+        if (!offering) {
+            throw new Error("This learning-area offering is unavailable.");
+        }
+
+        if (
+            offering.grade.toLowerCase() !== learner.grade.toLowerCase() ||
+            (offering.className &&
+                offering.className.toLowerCase() !== learner.className.toLowerCase()) ||
+            (offering.stream &&
+                offering.stream.toLowerCase() !== learner.stream.toLowerCase()) ||
+            (offering.academicYear &&
+                offering.academicYear !== learner.academicYear)
+        ) {
+            throw new Error(
+                "This offering is not available to your current class."
+            );
+        }
+
+        const lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        try {
+            const sheet = getAcademicRegistrationsSheet_();
+
+            const rows = sheet.getLastRow() < 2
+                ? []
+                : sheet.getRange(
+                    2, 1, sheet.getLastRow() - 1, 14
+                ).getValues();
+
+            const duplicate = rows.some(row =>
+                String(row[1]).toLowerCase() ===
+                    learner.username.toLowerCase() &&
+                String(row[4]) === offeringId &&
+                [
+                    "PENDING",
+                    "VERIFIED",
+                    "PENDING_DEREGISTRATION"
+                ].includes(String(row[9]).toUpperCase())
+            );
+
+            if (duplicate) {
+                throw new Error(
+                    "You already have an active or pending registration for this offering."
+                );
+            }
+
+            const id = Utilities.getUuid();
+
+            sheet.appendRow([
+                id,
+                learner.username,
+                offering.learningAreaId,
+                offering.learningArea,
+                offering.id,
+                learner.grade,
+                learner.className,
+                learner.stream,
+                learner.academicYear,
+                "PENDING",
+                new Date(),
+                "",
+                "",
+                ""
+            ]);
+
+            academicAppendRegistrationEvent_(
+                {
+                    id: id,
+                    username: learner.username,
+                    learningAreaId: offering.learningAreaId
+                },
+                "REGISTRATION_SUBMITTED",
+                "",
+                "PENDING",
+                "",
+                session
+            );
+
+            writeAuditLog(
+                session.username,
+                session.role,
+                "LEARNER_REGISTRATION_SUBMITTED: " + id,
+                "SUCCESS",
+                "",
+                ""
+            );
+
+            return {
+                success: true,
+                registrationId: id,
+                status: "PENDING",
+                message: "Registration submitted for verification."
+            };
+
+        } finally {
+            lock.releaseLock();
+        }
+
+    } catch (error) {
+        return {
+            success: false,
+            message: error.message
+        };
+    }
+}
+
+
+/* =============================================================
+   VERIFY / REJECT / DEREGISTER
+============================================================= */
+
+function reviewLearnerLearningAreaRegistration(request) {
+    try {
+        const session = getAcademicSession_(request);
+
+        const id = validateInstitutionalText_(
+            request.registrationId,
+            "Registration",
+            100,
+            true
+        );
+
+        const decision = cleanInput(request.decision).toUpperCase();
+
+        const note = validateInstitutionalText_(
+            request.note || "",
+            "Review note",
+            500,
+            false
+        );
+
+        if (!["VERIFIED", "REJECTED", "DEREGISTERED"].includes(decision)) {
+            throw new Error("Invalid registration decision.");
+        }
+
+        const lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        try {
+            const sheet = getAcademicRegistrationsSheet_();
+
+            if (sheet.getLastRow() < 2) {
+                throw new Error("Registration was not found.");
+            }
+
+            const rows = sheet.getRange(
+                2, 1, sheet.getLastRow() - 1, 14
+            ).getValues();
+
+            const index = rows.findIndex(row =>
+                String(row[0]) === id
+            );
+
+            if (index < 0) {
+                throw new Error("Registration was not found.");
+            }
+
+            const row = rows[index];
+            const currentStatus = String(row[9]).toUpperCase();
+
+            if (
+                decision === "DEREGISTERED" &&
+                currentStatus !== "PENDING_DEREGISTRATION"
+            ) {
+                throw new Error(
+                    "Only pending deregistration requests may be completed."
+                );
+            }
+
+            if (
+                decision !== "DEREGISTERED" &&
+                currentStatus !== "PENDING"
+            ) {
+                throw new Error(
+                    "Only pending registrations may be verified or rejected."
+                );
+            }
+
+            const learner = getAcademicCurrentLearner_(
+                String(row[1])
+            );
+
+            if (
+                academicKey_(
+                    learner.grade,
+                    learner.className,
+                    learner.stream
+                ) !== academicKey_(row[5], row[6], row[7])
+            ) {
+                throw new Error(
+                    "The learner's current enrolment differs from this registration. School Administration must reconcile it."
+                );
+            }
+
+            if (!isAcademicAdministrator_(session)) {
+                if (session.role !== ROLES.TEACHER) {
+                    throw new Error(
+                        "You are not authorised to review registrations."
+                    );
+                }
+
+                const authorised = getAcademicTeacherAssignments_().some(item => {
+                    if (
+                        item.teacherUsername.toLowerCase() !==
+                        session.username.toLowerCase()
+                    ) {
+                        return false;
+                    }
+
+                    if (
+                        academicKey_(
+                            item.grade,
+                            item.className,
+                            item.stream
+                        ) !== academicKey_(row[5], row[6], row[7])
+                    ) {
+                        return false;
+                    }
+
+                    if (item.type === "CLASS_TEACHER") {
+                        return true;
+                    }
+
+                    return item.type === "SUBJECT_TEACHER" &&
+                        item.subject.toLowerCase() ===
+                            String(row[3]).toLowerCase();
+                });
+
+                if (!authorised) {
+                    throw new Error(
+                        "Only the allocated Class Manager or relevant Learning Area Teacher may review this registration."
+                    );
+                }
+            }
+
+            sheet.getRange(index + 2, 10, 1, 5).setValues([[
+                decision,
+                row[10],
+                session.username,
+                new Date(),
+                note
+            ]]);
+
+            academicAppendRegistrationEvent_(
+                {
+                    id: id,
+                    username: String(row[1]),
+                    learningAreaId: String(row[2])
+                },
+                "REGISTRATION_" + decision,
+                currentStatus,
+                decision,
+                note,
+                session
+            );
+
+            writeAuditLog(
+                session.username,
+                session.role,
+                "LEARNER_REGISTRATION_" + decision + ": " + id,
+                "SUCCESS",
+                "",
+                ""
+            );
+
+            return {
+                success: true,
+                status: decision,
+                message: "Registration review saved."
+            };
+
+        } finally {
+            lock.releaseLock();
+        }
+
+    } catch (error) {
+        return {
+            success: false,
+            message: error.message
+        };
+    }
+}
+
+
+function requestLearnerLearningAreaDeregistration(request) {
+    try {
+        const session = getAcademicSession_(request);
+
+        if (session.role !== ROLES.LEARNER) {
+            throw new Error(
+                "Only learners may request deregistration of their own learning areas."
+            );
+        }
+
+        const id = validateInstitutionalText_(
+            request.registrationId,
+            "Registration",
+            100,
+            true
+        );
+
+        const lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        try {
+            const sheet = getAcademicRegistrationsSheet_();
+
+            if (sheet.getLastRow() < 2) {
+                throw new Error("Registration was not found.");
+            }
+
+            const rows = sheet.getRange(
+                2, 1, sheet.getLastRow() - 1, 14
+            ).getValues();
+
+            const index = rows.findIndex(row =>
+                String(row[0]) === id &&
+                String(row[1]).toLowerCase() ===
+                    session.username.toLowerCase()
+            );
+
+            if (index < 0) {
+                throw new Error("Your registration was not found.");
+            }
+
+            const row = rows[index];
+
+            if (String(row[9]).toUpperCase() !== "VERIFIED") {
+                throw new Error(
+                    "Only verified registrations may be submitted for deregistration."
+                );
+            }
+
+            sheet.getRange(index + 2, 10, 1, 5).setValues([[
+                "PENDING_DEREGISTRATION",
+                row[10],
+                "",
+                "",
+                "Deregistration requested by learner."
+            ]]);
+
+            academicAppendRegistrationEvent_(
+                {
+                    id: id,
+                    username: session.username,
+                    learningAreaId: String(row[2])
+                },
+                "DEREGISTRATION_REQUESTED",
+                "VERIFIED",
+                "PENDING_DEREGISTRATION",
+                "",
+                session
+            );
+
+            writeAuditLog(
+                session.username,
+                session.role,
+                "LEARNER_DEREGISTRATION_REQUESTED: " + id,
+                "SUCCESS",
+                "",
+                ""
+            );
+
+            return {
+                success: true,
+                status: "PENDING_DEREGISTRATION",
+                message: "Deregistration request submitted."
+            };
+
+        } finally {
+            lock.releaseLock();
+        }
+
+    } catch (error) {
+        return {
+            success: false,
+            message: error.message
+        };
+    }
+}
+
+
+/* =============================================================
+   CLUB / SOCIETY MEMBERSHIP REQUESTS
+============================================================= */
+
+function requestAcademicGroupMembership(request) {
+    try {
+        const session = getAcademicSession_(request);
+
+        if (session.role !== ROLES.LEARNER) {
+            throw new Error(
+                "Only learners may request their own group membership."
+            );
+        }
+
+        const learner = getAcademicCurrentLearner_(session.username);
+
+        const groupId = validateInstitutionalText_(
+            request.groupId,
+            "Group",
+            100,
+            true
+        );
+
+        const groupSheet = getAcademicGroupsSheet_();
+
+        if (groupSheet.getLastRow() < 2) {
+            throw new Error("No published clubs or societies are available.");
+        }
+
+        const groups = groupSheet.getRange(
+            2, 1, groupSheet.getLastRow() - 1, 12
+        ).getValues();
+
+        const group = groups.find(row =>
+            String(row[0]) === groupId &&
+            String(row[7]).toUpperCase() === "APPROVED" &&
+            ["CLUB", "SOCIETY"].includes(
+                String(row[1]).toUpperCase()
+            )
+        );
+
+        if (!group) {
+            throw new Error(
+                "This club or society is not published or available."
+            );
+        }
+
+        if (
+            academicKey_(group[3], group[4], group[5]) !==
+            academicKey_(
+                learner.grade,
+                learner.className,
+                learner.stream
+            )
+        ) {
+            throw new Error(
+                "This group is not assigned to your current class and stream."
+            );
+        }
+
+        const lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        try {
+            const sheet = getAcademicMembershipsSheet_();
+
+            const rows = sheet.getLastRow() < 2
+                ? []
+                : sheet.getRange(
+                    2, 1, sheet.getLastRow() - 1, 8
+                ).getValues();
+
+            const existing = rows.some(row =>
+                String(row[1]) === groupId &&
+                String(row[2]).toLowerCase() ===
+                    learner.username.toLowerCase() &&
+                ["PENDING", "APPROVED"].includes(
+                    String(row[3]).toUpperCase()
+                )
+            );
+
+            if (existing) {
+                throw new Error(
+                    "You already have a pending request or approved membership."
+                );
+            }
+
+            const id = Utilities.getUuid();
+
+            sheet.appendRow([
+                id,
+                groupId,
+                learner.username,
+                "PENDING",
+                new Date(),
+                "",
+                "",
+                ""
+            ]);
+
+            academicAppendMembershipEvent_(
+                {
+                    id: id,
+                    groupId: groupId,
+                    username: learner.username
+                },
+                "MEMBERSHIP_REQUESTED",
+                "",
+                "PENDING",
+                "",
+                session
+            );
+
+            writeAuditLog(
+                session.username,
+                session.role,
+                "ACADEMIC_GROUP_MEMBERSHIP_REQUESTED: " + id,
+                "SUCCESS",
+                "",
+                ""
+            );
+
+            return {
+                success: true,
+                membershipId: id,
+                status: "PENDING",
+                message: "Membership request submitted."
+            };
+
+        } finally {
+            lock.releaseLock();
+        }
+
+    } catch (error) {
+        return {
+            success: false,
+            message: error.message
+        };
+    }
+}
+
+
+function reviewAcademicGroupMembership(request) {
+    try {
+        const session = getAcademicSession_(request);
+
+        const id = validateInstitutionalText_(
+            request.membershipId,
+            "Membership",
+            100,
+            true
+        );
+
+        const decision = cleanInput(request.decision).toUpperCase();
+
+        const note = validateInstitutionalText_(
+            request.note || "",
+            "Review note",
+            500,
+            false
+        );
+
+        if (!["APPROVED", "REJECTED"].includes(decision)) {
+            throw new Error("Invalid membership decision.");
+        }
+
+        const lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        try {
+            const sheet = getAcademicMembershipsSheet_();
+
+            if (sheet.getLastRow() < 2) {
+                throw new Error("Membership request was not found.");
+            }
+
+            const rows = sheet.getRange(
+                2, 1, sheet.getLastRow() - 1, 8
+            ).getValues();
+
+            const index = rows.findIndex(row =>
+                String(row[0]) === id
+            );
+
+            if (index < 0) {
+                throw new Error("Membership request was not found.");
+            }
+
+            const row = rows[index];
+
+            if (String(row[3]).toUpperCase() !== "PENDING") {
+                throw new Error(
+                    "Only pending membership requests may be reviewed."
+                );
+            }
+
+            const groupSheet = getAcademicGroupsSheet_();
+
+            const groupRows = groupSheet.getLastRow() < 2
+                ? []
+                : groupSheet.getRange(
+                    2, 1, groupSheet.getLastRow() - 1, 12
+                ).getValues();
+
+            const group = groupRows.find(item =>
+                String(item[0]) === String(row[1]) &&
+                String(item[7]).toUpperCase() === "APPROVED"
+            );
+
+            if (!group) {
+                throw new Error("The group is no longer published.");
+            }
+
+            if (!isAcademicAdministrator_(session)) {
+                if (session.role !== ROLES.TEACHER) {
+                    throw new Error(
+                        "You are not authorised to review memberships."
+                    );
+                }
+
+                const authorised = getAcademicTeacherAssignments_().some(item =>
+                    item.type === "CLASS_TEACHER" &&
+                    item.teacherUsername.toLowerCase() ===
+                        session.username.toLowerCase() &&
+                    academicKey_(
+                        item.grade,
+                        item.className,
+                        item.stream
+                    ) === academicKey_(group[3], group[4], group[5])
+                );
+
+                if (!authorised) {
+                    throw new Error(
+                        "Only the allocated Class Manager may review this membership."
+                    );
+                }
+            }
+
+            sheet.getRange(index + 2, 4, 1, 5).setValues([[
+                decision,
+                row[4],
+                session.username,
+                new Date(),
+                note
+            ]]);
+
+            academicAppendMembershipEvent_(
+                {
+                    id: id,
+                    groupId: String(row[1]),
+                    username: String(row[2])
+                },
+                "MEMBERSHIP_" + decision,
+                "PENDING",
+                decision,
+                note,
+                session
+            );
+
+            writeAuditLog(
+                session.username,
+                session.role,
+                "ACADEMIC_GROUP_MEMBERSHIP_" + decision + ": " + id,
+                "SUCCESS",
+                "",
+                ""
+            );
+
+            return {
+                success: true,
+                status: decision,
+                message: "Membership review saved."
+            };
+
+        } finally {
+            lock.releaseLock();
+        }
+
+    } catch (error) {
+        return {
+            success: false,
+            message: error.message
+        };
+    }
+}
+
+
+/* =============================================================
+   FINAL ACADEMIC ADMINISTRATION DISPATCHER
+   Replaces the earlier dispatcher while preserving its actions.
+============================================================= */
+
+function academicAdministration(request) {
+    request = request || {};
+
+    switch (String(request.operation || "")) {
+
+        case "getData": {
+            const session = getAcademicSession_(request);
+
+            if (session.role === ROLES.LEARNER) {
+                return getAcademicLearnerWorkspaceData_(session);
+            }
+
+            return getAcademicAdministrationData(request);
+        }
+
+        case "saveAllocation":
+            return saveAcademicAllocation(request);
+
+        case "submitGroup":
+            return submitAcademicGroup(request);
+
+        case "reviewGroup":
+            return reviewAcademicGroup(request);
+
+        case "submitClassReport":
+            return submitAcademicClassReport(request);
+
+        case "saveDemographics":
+            return saveLearnerDemographics(request);
+
+        case "createOffering":
+            return createAcademicLearningAreaOffering(request);
+
+        case "registerLearningArea":
+            return registerLearnerLearningArea(request);
+
+        case "reviewRegistration":
+            return reviewLearnerLearningAreaRegistration(request);
+
+        case "requestDeregistration":
+            return requestLearnerLearningAreaDeregistration(request);
+
+        case "requestGroupMembership":
+            return requestAcademicGroupMembership(request);
+
+        case "reviewGroupMembership":
+            return reviewAcademicGroupMembership(request);
 
         default:
             return {
