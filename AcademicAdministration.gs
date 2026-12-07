@@ -325,8 +325,8 @@ function getAcademicAdministrationData(request) {
                         assignmentClassKey === learnerClassKey;
 
                     const sameYear =
-                        !assignment.academicYear ||
-                        assignment.academicYear === learner.academicYear;
+                        String(assignment.academicYear || "").trim() ===
+                        String(learner.academicYear || "").trim();
 
                     if (!sameClass || !sameYear) {
                         return false;
@@ -337,7 +337,9 @@ function getAcademicAdministrationData(request) {
                             String(row[1] || "")
                                 .trim()
                                 .toLowerCase() ===
-                            learner.username.toLowerCase();
+                            String(learner.username || "")
+                                .trim()
+                                .toLowerCase();
 
                         const sameLearningArea =
                             String(row[3] || "")
@@ -355,9 +357,8 @@ function getAcademicAdministrationData(request) {
                             ) === learnerClassKey;
 
                         const sameAcademicYear =
-                            !String(row[8] || "").trim() ||
-                            String(row[8]).trim() ===
-                                learner.academicYear;
+                            String(row[8] || "").trim() ===
+                            String(learner.academicYear || "").trim();
 
                         return (
                             sameLearner &&
@@ -432,11 +433,53 @@ function getAcademicAdministrationData(request) {
             });
 
         /*
-         * Build the grade, class and stream register from
-         * the learners visible to the authenticated user.
+         * Build the grade, class and stream register.
+         * Seed it with allocated Class Manager classes first,
+         * including classes that currently have zero learners.
          */
         const gradeMap = {};
 
+        classManagerAssignments.forEach(assignment => {
+            const grade = String(
+                assignment.grade || "Unspecified"
+            ).trim();
+
+            const className = String(
+                assignment.className || ""
+            ).trim();
+
+            const stream = String(
+                assignment.stream || ""
+            ).trim();
+
+            const key = academicKey_(
+                grade,
+                className,
+                stream
+            );
+
+            if (!gradeMap[grade]) {
+                gradeMap[grade] = {};
+            }
+
+            if (!gradeMap[grade][key]) {
+                gradeMap[grade][key] = {
+                    grade: grade,
+                    className: className,
+                    stream: stream,
+                    learners: [],
+                    male: 0,
+                    female: 0,
+                    other: 0,
+                    unspecifiedGender: 0,
+                    specialCases: 0
+                };
+            }
+        });
+
+        /*
+         * Add visible learners to their respective class groups.
+         */
         visibleLearners.forEach(learner => {
             const grade = String(
                 learner.grade || "Unspecified"
@@ -1630,8 +1673,13 @@ function createAcademicLearningAreaOffering(request) {
 
             const authorised = getAcademicTeacherAssignments_().some(item =>
                 item.type === "CLASS_TEACHER" &&
-                item.teacherUsername.toLowerCase() ===
-                    session.username.toLowerCase() &&
+                String(item.teacherUsername || "")
+                    .trim()
+                    .toLowerCase() ===
+                    String(session.username || "")
+                        .trim()
+                        .toLowerCase() &&
+                String(item.academicYear || "").trim() === academicYear &&
                 academicKey_(
                     item.grade,
                     item.className,
@@ -1641,7 +1689,7 @@ function createAcademicLearningAreaOffering(request) {
 
             if (!authorised) {
                 throw new Error(
-                    "Only the allocated Class Manager may create offerings for this class."
+                    "Only the allocated Class Manager may create offerings for this class and academic year."
                 );
             }
         }
@@ -1915,6 +1963,9 @@ function reviewLearnerLearningAreaRegistration(request) {
 
             const row = rows[index];
             const currentStatus = String(row[9]).toUpperCase();
+            const registrationAcademicYear = String(
+                row[8] || ""
+            ).trim();
 
             if (
                 decision === "DEREGISTERED" &&
@@ -1943,7 +1994,9 @@ function reviewLearnerLearningAreaRegistration(request) {
                     learner.grade,
                     learner.className,
                     learner.stream
-                ) !== academicKey_(row[5], row[6], row[7])
+                ) !== academicKey_(row[5], row[6], row[7]) ||
+                String(learner.academicYear || "").trim() !==
+                    registrationAcademicYear
             ) {
                 throw new Error(
                     "The learner's current enrolment differs from this registration. School Administration must reconcile it."
@@ -1959,8 +2012,12 @@ function reviewLearnerLearningAreaRegistration(request) {
 
                 const authorised = getAcademicTeacherAssignments_().some(item => {
                     if (
-                        item.teacherUsername.toLowerCase() !==
-                        session.username.toLowerCase()
+                        String(item.teacherUsername || "")
+                            .trim()
+                            .toLowerCase() !==
+                        String(session.username || "")
+                            .trim()
+                            .toLowerCase()
                     ) {
                         return false;
                     }
@@ -1975,13 +2032,24 @@ function reviewLearnerLearningAreaRegistration(request) {
                         return false;
                     }
 
+                    if (
+                        String(item.academicYear || "").trim() !==
+                        registrationAcademicYear
+                    ) {
+                        return false;
+                    }
+
                     if (item.type === "CLASS_TEACHER") {
                         return true;
                     }
 
                     return item.type === "SUBJECT_TEACHER" &&
-                        item.subject.toLowerCase() ===
-                            String(row[3]).toLowerCase();
+                        String(item.subject || "")
+                            .trim()
+                            .toLowerCase() ===
+                        String(row[3] || "")
+                            .trim()
+                            .toLowerCase();
                 });
 
                 if (!authorised) {
@@ -2076,10 +2144,14 @@ function requestLearnerLearningAreaDeregistration(request) {
                 2, 1, sheet.getLastRow() - 1, 14
             ).getValues();
 
+            const normalizedUsername = String(
+                session.username || ""
+            ).trim().toLowerCase();
+
             const index = rows.findIndex(row =>
-                String(row[0]) === id &&
-                String(row[1]).toLowerCase() ===
-                    session.username.toLowerCase()
+                String(row[0] || "").trim() === id &&
+                String(row[1] || "").trim().toLowerCase() ===
+                    normalizedUsername
             );
 
             if (index < 0) {
@@ -2088,9 +2160,27 @@ function requestLearnerLearningAreaDeregistration(request) {
 
             const row = rows[index];
 
-            if (String(row[9]).toUpperCase() !== "VERIFIED") {
+            if (String(row[9] || "").trim().toUpperCase() !== "VERIFIED") {
                 throw new Error(
                     "Only verified registrations may be submitted for deregistration."
+                );
+            }
+
+            const learner = getAcademicCurrentLearner_(
+                session.username
+            );
+
+            if (
+                academicKey_(
+                    learner.grade,
+                    learner.className,
+                    learner.stream
+                ) !== academicKey_(row[5], row[6], row[7]) ||
+                String(learner.academicYear || "").trim() !==
+                    String(row[8] || "").trim()
+            ) {
+                throw new Error(
+                    "This registration does not match your current class, stream and academic year. Contact School Administration for assistance."
                 );
             }
 
@@ -2171,6 +2261,20 @@ function requestAcademicGroupMembership(request) {
             true
         );
 
+        const normalizedUsername = String(
+            session.username || ""
+        ).trim().toLowerCase();
+
+        if (
+            !normalizedUsername ||
+            String(learner.username || "").trim().toLowerCase() !==
+                normalizedUsername
+        ) {
+            throw new Error(
+                "Your learner account could not be verified. Contact School Administration."
+            );
+        }
+
         const groupSheet = getAcademicGroupsSheet_();
 
         if (groupSheet.getLastRow() < 2) {
@@ -2182,10 +2286,10 @@ function requestAcademicGroupMembership(request) {
         ).getValues();
 
         const group = groups.find(row =>
-            String(row[0]) === groupId &&
-            String(row[7]).toUpperCase() === "APPROVED" &&
+            String(row[0] || "").trim() === groupId &&
+            String(row[7] || "").trim().toUpperCase() === "APPROVED" &&
             ["CLUB", "SOCIETY"].includes(
-                String(row[1]).toUpperCase()
+                String(row[1] || "").trim().toUpperCase()
             )
         );
 
@@ -2221,11 +2325,11 @@ function requestAcademicGroupMembership(request) {
                 ).getValues();
 
             const existing = rows.some(row =>
-                String(row[1]) === groupId &&
-                String(row[2]).toLowerCase() ===
-                    learner.username.toLowerCase() &&
+                String(row[1] || "").trim() === groupId &&
+                String(row[2] || "").trim().toLowerCase() ===
+                    normalizedUsername &&
                 ["PENDING", "APPROVED"].includes(
-                    String(row[3]).toUpperCase()
+                    String(row[3] || "").trim().toUpperCase()
                 )
             );
 
@@ -2334,7 +2438,7 @@ function reviewAcademicGroupMembership(request) {
             ).getValues();
 
             const index = rows.findIndex(row =>
-                String(row[0]) === id
+                String(row[0] || "").trim() === id
             );
 
             if (index < 0) {
@@ -2343,7 +2447,7 @@ function reviewAcademicGroupMembership(request) {
 
             const row = rows[index];
 
-            if (String(row[3]).toUpperCase() !== "PENDING") {
+            if (String(row[3] || "").trim().toUpperCase() !== "PENDING") {
                 throw new Error(
                     "Only pending membership requests may be reviewed."
                 );
@@ -2358,12 +2462,41 @@ function reviewAcademicGroupMembership(request) {
                 ).getValues();
 
             const group = groupRows.find(item =>
-                String(item[0]) === String(row[1]) &&
-                String(item[7]).toUpperCase() === "APPROVED"
+                String(item[0] || "").trim() ===
+                    String(row[1] || "").trim() &&
+                String(item[7] || "").trim().toUpperCase() === "APPROVED"
             );
 
             if (!group) {
                 throw new Error("The group is no longer published.");
+            }
+
+            const membershipUsername = String(
+                row[2] || ""
+            ).trim().toLowerCase();
+
+            if (!membershipUsername) {
+                throw new Error(
+                    "The membership request has no valid learner account."
+                );
+            }
+
+            const learner = getAcademicCurrentLearner_(
+                String(row[2]).trim()
+            );
+
+            if (
+                String(learner.username || "").trim().toLowerCase() !==
+                    membershipUsername ||
+                academicKey_(
+                    learner.grade,
+                    learner.className,
+                    learner.stream
+                ) !== academicKey_(group[3], group[4], group[5])
+            ) {
+                throw new Error(
+                    "The learner's current class and stream do not match this group. School Administration must reconcile the record."
+                );
             }
 
             if (!isAcademicAdministrator_(session)) {
@@ -2373,15 +2506,30 @@ function reviewAcademicGroupMembership(request) {
                     );
                 }
 
+                const reviewerUsername = String(
+                    session.username || ""
+                ).trim().toLowerCase();
+
+                const groupAcademicYear = String(
+                    group[11] || ""
+                ).trim();
+
                 const authorised = getAcademicTeacherAssignments_().some(item =>
-                    item.type === "CLASS_TEACHER" &&
-                    item.teacherUsername.toLowerCase() ===
-                        session.username.toLowerCase() &&
+                    String(item.type || "").trim().toUpperCase() ===
+                        "CLASS_TEACHER" &&
+                    String(item.teacherUsername || "")
+                        .trim()
+                        .toLowerCase() === reviewerUsername &&
                     academicKey_(
                         item.grade,
                         item.className,
                         item.stream
-                    ) === academicKey_(group[3], group[4], group[5])
+                    ) === academicKey_(group[3], group[4], group[5]) &&
+                    (
+                        !groupAcademicYear ||
+                        String(item.academicYear || "").trim() ===
+                            groupAcademicYear
+                    )
                 );
 
                 if (!authorised) {
@@ -2456,11 +2604,15 @@ function academicAdministration(request) {
     let response;
 
     try {
-        switch (String(request.operation || "")) {
+        const operation = String(
+            request.operation || ""
+        ).trim();
+
+        const session = getAcademicSession_(request);
+
+        switch (operation) {
 
             case "getData": {
-                const session = getAcademicSession_(request);
-
                 if (session.role === ROLES.LEARNER) {
                     response = getAcademicLearnerWorkspaceData_(session);
                 } else {
