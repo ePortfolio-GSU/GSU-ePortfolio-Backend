@@ -750,9 +750,11 @@ function saveAcademicAllocation(request) {
         };
 
     } catch (error) {
+        console.error("Academic teacher allocation failed:", error);
+
         return {
             success: false,
-            message: error.message
+            message: "The teacher allocation could not be saved. Please verify the details and try again."
         };
 
     } finally {
@@ -836,7 +838,12 @@ function submitAcademicGroup(request) {
         };
 
     } catch (error) {
-        return { success: false, message: error.message };
+        console.error("Academic group submission failed:", error);
+
+        return {
+            success: false,
+            message: "The group submission could not be completed. Please verify the details and try again."
+        };
     }
 }
 
@@ -885,7 +892,12 @@ function reviewAcademicGroup(request) {
         };
 
     } catch (error) {
-        return { success: false, message: error.message };
+        console.error("Academic group review failed:", error);
+
+        return {
+            success: false,
+            message: "The group review could not be completed. Please verify your authorization and try again."
+        };
     }
 }
 
@@ -932,7 +944,12 @@ function submitAcademicClassReport(request) {
         };
 
     } catch (error) {
-        return { success: false, message: error.message };
+        console.error("Academic class report submission failed:", error);
+
+        return {
+            success: false,
+            message: "The class report could not be submitted. Please verify the details and try again."
+        };
     }
 }
 
@@ -1011,7 +1028,12 @@ function saveLearnerDemographics(request) {
         };
 
     } catch (error) {
-        return { success: false, message: error.message };
+        console.error("Learner demographics update failed:", error);
+
+        return {
+            success: false,
+            message: "Learner demographic information could not be saved. Please verify the details and try again."
+        };
     }
 }
 
