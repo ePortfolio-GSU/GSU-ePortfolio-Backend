@@ -142,7 +142,7 @@ function getAcademicLearnerRecords_() {
 
     return rows
         .filter(row =>
-            String(row[6] || "").toUpperCase() === "ACTIVE"
+            String(row[6] || "").trim().toUpperCase() === "ACTIVE"
         )
         .map(row => {
             const username = String(row[1] || "").trim();
@@ -151,19 +151,25 @@ function getAcademicLearnerRecords_() {
             const profile = stored.profileData || {};
             const external = externalProfiles[key] || {};
 
+            const grade = String(
+                external.grade || profile.grade || ""
+            ).trim();
+
             return {
                 username: username,
-                fullName: String(row[2] || ""),
-                className: String(row[3] || ""),
-                stream: String(row[4] || ""),
-                academicYear: String(row[5] || ""),
-                grade: String(
-                    profile.grade || external.grade || row[3] || ""
-                ),
-                gender: String(profile.gender || "Unspecified"),
+                fullName: String(row[2] || "").trim(),
+                className: String(row[3] || "").trim(),
+                stream: String(row[4] || "").trim(),
+                academicYear: String(row[5] || "").trim(),
+                grade: grade || "Unspecified",
+                gender: String(
+                    external.gender || profile.gender || "Unspecified"
+                ).trim(),
                 specialCases: String(
-                    profile.specialCases || ""
-                )
+                    external.specialCases ||
+                    profile.specialCases ||
+                    ""
+                ).trim()
             };
         });
 }
