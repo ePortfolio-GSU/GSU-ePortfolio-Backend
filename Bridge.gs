@@ -342,19 +342,40 @@ function bridge(request) {
     );
 
     case "requestLearnerTransfer":
-        return captureBridgeAccess_(
-            request,
-            action,
-            () => requestLearnerTransfer(request)
-        );
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => requestLearnerTransfer(request)
+    );
 
-    case "approveLearnerTransfer":
-        return captureBridgeAccess_(
-            request,
-            action,
-            () => approveLearnerTransfer(request)
-        );
-        
+case "forwardLearnerTransfer":
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => forwardLearnerTransfer(request)
+    );
+
+case "approveLearnerTransfer":
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => approveLearnerTransfer(request)
+    );
+
+case "getLearnerTransfers":
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => getLearnerTransfers(request)
+    );
+
+case "getLearnerTransferHistory":
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => getLearnerTransferHistory(request)
+    );
+
 case "getAdmissionApplications":
         return captureBridgeAccess_(
             request,
@@ -367,13 +388,6 @@ case "getAdmissionApplications":
             request,
             action,
             () => reviewAdmissionApplication(request)
-        );
-
-    case "getLearnerTransfers":
-        return captureBridgeAccess_(
-            request,
-            action,
-            () => getLearnerTransfers(request)
         );
 
     case "getLearnerEnrolments":
