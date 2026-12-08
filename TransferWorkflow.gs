@@ -40,14 +40,53 @@ function getTransferWorkflowSheet_(name, headers) {
     ).getDisplayValues()[0];
 
     headers.forEach((header, index) => {
-        if (
-            String(existing[index] || "").trim() !== header
-        ) {
-            throw new Error(
-                "Transfer workflow schema conflict in " +
-                name + ". Expected: " + header
-            );
+
+        const currentHeader = String(
+            existing[index] || ""
+        ).trim();
+
+        if (currentHeader === header) {
+            return;
         }
+
+        // Only permit a missing final header.
+        if (
+            !currentHeader &&
+            index === headers.length - 1
+        ) {
+
+            // Never place a new header above existing data.
+            if (sheet.getLastRow() > 1) {
+
+                const columnData = sheet.getRange(
+                    2,
+                    index + 1,
+                    sheet.getLastRow() - 1,
+                    1
+                ).getDisplayValues();
+
+                const containsData = columnData.some(
+                    cell => String(cell[0] || "").trim() !== ""
+                );
+
+                if (containsData) {
+                    throw new Error(
+                        "Transfer workflow schema conflict in " +
+                        name +
+                        ". The new column contains existing data."
+                    );
+                }
+            }
+
+            sheet.getRange(1, index + 1).setValue(header);
+            existing[index] = header;
+            return;
+        }
+
+        throw new Error(
+            "Transfer workflow schema conflict in " +
+            name + ". Expected: " + header
+        );
     });
 
     return sheet;

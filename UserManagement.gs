@@ -4451,15 +4451,17 @@ function getLearnerTransfers(request) {
             throw new Error("Invalid transfer status filter.");
         }
 
+        const actorUsername = String(
+            session.username || ""
+        ).trim().toLowerCase();
+
         let linkedLearnerUsername = "";
 
         if (session.role === ROLES.PARENT) {
 
             const profileIndex = getUserProfileStorageIndex_();
 
-            const parentProfile = profileIndex[
-                String(session.username).toLowerCase()
-            ];
+            const parentProfile = profileIndex[actorUsername];
 
             if (
                 !parentProfile ||
@@ -4471,10 +4473,9 @@ function getLearnerTransfers(request) {
                 );
             }
 
-            linkedLearnerUsername =
+            linkedLearnerUsername = String(
                 parentProfile.linkedLearnerUsername
-                    .trim()
-                    .toLowerCase();
+            ).trim().toLowerCase();
         }
 
         const sheet = getTransferWorkflowRequestsSheet_();
@@ -4488,18 +4489,15 @@ function getLearnerTransfers(request) {
         }
 
         const rows = sheet.getRange(
-            2, 1, lastRow - 1, 20
+            2, 1, lastRow - 1, 21
         ).getValues();
 
         const transfers = [];
 
         rows.forEach(row => {
 
-            const username = String(row[1] || "")
-                .trim();
-
-            const normalizedUsername =
-                username.toLowerCase();
+            const username = String(row[1] || "").trim();
+            const normalizedUsername = username.toLowerCase();
 
             const status = String(row[6] || "")
                 .trim()
@@ -4512,19 +4510,27 @@ function getLearnerTransfers(request) {
                 return;
             }
 
+            const requestedBy = String(
+                row[7] || ""
+            ).trim().toLowerCase();
+
+            const forwardedBy = String(
+                row[11] || ""
+            ).trim().toLowerCase();
+
             let authorized = false;
 
             if (
                 session.role === ROLES.ICT_ADMIN ||
                 session.role === ROLES.SCHOOL_ADMIN
             ) {
+
                 authorized = true;
 
             } else if (session.role === ROLES.LEARNER) {
 
                 authorized =
-                    normalizedUsername ===
-                    String(session.username).trim().toLowerCase();
+                    normalizedUsername === actorUsername;
 
             } else if (session.role === ROLES.PARENT) {
 
@@ -4533,10 +4539,22 @@ function getLearnerTransfers(request) {
 
             } else if (session.role === ROLES.TEACHER) {
 
+                // Teachers may track requests they initiated
+                // or personally forwarded.
+                authorized =
+                    actorUsername === requestedBy ||
+                    actorUsername === forwardedBy;
+
+                // The currently assigned Class Manager may
+                // also access requests awaiting class handling.
                 if (
-                    status === "SUBMITTED_TO_CLASS_MANAGER" ||
-                    status === "FORWARDED_FOR_APPROVAL"
+                    !authorized &&
+                    (
+                        status === "SUBMITTED_TO_CLASS_MANAGER" ||
+                        status === "FORWARDED_FOR_APPROVAL"
+                    )
                 ) {
+
                     try {
 
                         const manager =
@@ -4549,12 +4567,10 @@ function getLearnerTransfers(request) {
                         ).trim().toLowerCase();
 
                         authorized =
-                            managerUsername ===
-                            String(session.username)
-                                .trim()
-                                .toLowerCase();
+                            managerUsername === actorUsername;
 
                     } catch (error) {
+
                         authorized = false;
                     }
                 }
@@ -4602,7 +4618,9 @@ function getLearnerTransfers(request) {
 
                 lastUpdatedAt: row[19] instanceof Date
                     ? row[19].toISOString()
-                    : String(row[19] || "")
+                    : String(row[19] || ""),
+
+                forwardedToRole: String(row[20] || "")
             });
         });
 
@@ -4652,7 +4670,7 @@ function getLearnerTransferHistory(request) {
         }
 
         const requestRows = requestsSheet.getRange(
-            2, 1, requestsLastRow - 1, 20
+            2, 1, requestsLastRow - 1, 21
         ).getValues();
 
         let transferRow = null;
@@ -4680,16 +4698,8 @@ function getLearnerTransferHistory(request) {
             transferRow[7] || ""
         ).trim().toLowerCase();
 
-        const classManagerUsername = String(
-            transferRow[10] || ""
-        ).trim().toLowerCase();
-
         const forwardedByUsername = String(
             transferRow[11] || ""
-        ).trim().toLowerCase();
-
-        const parentUsername = String(
-            transferRow[18] || ""
         ).trim().toLowerCase();
 
         const actorUsername = String(
@@ -4702,16 +4712,17 @@ function getLearnerTransferHistory(request) {
             session.role === ROLES.ICT_ADMIN ||
             session.role === ROLES.SCHOOL_ADMIN
         ) {
+
             authorized = true;
 
         } else if (session.role === ROLES.LEARNER) {
 
-            authorized = actorUsername === learnerUsername;
+            authorized =
+                actorUsername === learnerUsername;
 
         } else if (session.role === ROLES.PARENT) {
 
             const profileIndex = getUserProfileStorageIndex_();
-
             const parentProfile = profileIndex[actorUsername];
 
             if (
@@ -4725,16 +4736,40 @@ function getLearnerTransferHistory(request) {
             }
 
             authorized =
-                parentProfile.linkedLearnerUsername
+                String(parentProfile.linkedLearnerUsername)
                     .trim()
                     .toLowerCase() === learnerUsername;
 
         } else if (session.role === ROLES.TEACHER) {
 
+            // The teacher who submitted the request or
+            // forwarded it may continue tracking its history.
             authorized =
-                actorUsername === classManagerUsername ||
-                actorUsername === forwardedByUsername ||
-                actorUsername === requesterUsername;
+                actorUsername === requesterUsername ||
+                actorUsername === forwardedByUsername;
+
+            // Also permit the currently assigned Class Manager.
+            if (!authorized) {
+
+                try {
+
+                    const manager =
+                        getTransferClassManager_(learnerUsername);
+
+                    const currentManagerUsername = String(
+                        manager.username ||
+                        manager.teacherUsername ||
+                        ""
+                    ).trim().toLowerCase();
+
+                    authorized =
+                        currentManagerUsername === actorUsername;
+
+                } catch (error) {
+
+                    authorized = false;
+                }
+            }
         }
 
         if (!authorized) {
