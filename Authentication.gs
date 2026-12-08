@@ -192,5 +192,108 @@ function authenticateUser(username, password) {
         message: "Invalid username or password."
     };
 }
-// Duplicate authenticateUser declaration removed.
-// The first, complete authenticateUser implementation above remains active.
+/************************************************
+ * FIRST-LOGIN / ACCOUNT PASSWORD CHANGE
+ ************************************************/
+
+function changePassword(username, newPassword) {
+
+    let lock = null;
+
+    try {
+
+        const target = cleanInput(username);
+
+        if (!target) {
+            return {
+                success: false,
+                message: "Username is required."
+            };
+        }
+
+        const passwordCheck = validatePassword(newPassword);
+
+        if (!passwordCheck.valid) {
+            return {
+                success: false,
+                message: passwordCheck.message
+            };
+        }
+
+        lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        ensureIdentitySchema_();
+
+        const sheet = getUsersSheet();
+
+        if (!sheet) {
+            throw new Error("USERS sheet was not found.");
+        }
+
+        const data = sheet.getDataRange().getValues();
+
+        let targetRow = -1;
+        let role = "";
+
+        for (let i = 1; i < data.length; i++) {
+
+            if (
+                cleanInput(data[i][1]).toLowerCase() ===
+                target.toLowerCase()
+            ) {
+                targetRow = i + 1;
+                role = cleanInput(data[i][3]);
+                break;
+            }
+        }
+
+        if (targetRow === -1) {
+            return {
+                success: false,
+                message: "User account was not found."
+            };
+        }
+
+        const newHash = hashPassword(newPassword);
+
+        // Update the password and clear both first-login
+        // and forced-password-change indicators.
+        sheet.getRange(targetRow, 3).setValue(newHash);
+        sheet.getRange(targetRow, 8).setValue("NO");
+        sheet.getRange(targetRow, 22).setValue("NO");
+
+        SpreadsheetApp.flush();
+
+        try {
+            logPasswordChange(target, role);
+        } catch (auditError) {
+            console.error(
+                "Password change audit error: " +
+                auditError.message
+            );
+        }
+
+        return {
+            success: true,
+            message: "Password changed successfully."
+        };
+
+    } catch (error) {
+
+        console.error(
+            "CHANGE PASSWORD ERROR: " + error.message
+        );
+
+        return {
+            success: false,
+            message: "Password change could not be completed. Please try again."
+        };
+
+    } finally {
+
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
+    }
+}

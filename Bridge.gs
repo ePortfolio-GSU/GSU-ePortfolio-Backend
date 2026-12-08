@@ -334,6 +334,13 @@ function bridge(request) {
             () => enrolExistingLearner(request)
         );
 
+        case "updateLearnerEnrolment":
+    return captureBridgeAccess_(
+        request,
+        action,
+        () => updateLearnerEnrolment(request)
+    );
+
     case "requestLearnerTransfer":
         return captureBridgeAccess_(
             request,

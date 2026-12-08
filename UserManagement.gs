@@ -3210,6 +3210,149 @@ function enrolExistingLearner(request) {
     }
 }
 
+/************************************************
+ * LEARNER ENROLMENT — UPDATE EXISTING RECORD
+ ************************************************/
+
+function updateLearnerEnrolment(request) {
+
+    let lock = null;
+
+    try {
+
+        request = request || {};
+
+        const session = getInstitutionalAdministrator_(request);
+        const enrolmentId = cleanInput(request.enrolmentId);
+
+        if (!enrolmentId) {
+            throw new Error("Enrolment ID is required.");
+        }
+
+        const className = validateInstitutionalText_(
+            request.className, "Class", 60, true
+        );
+
+        const stream = validateInstitutionalText_(
+            request.stream, "Stream", 60, false
+        );
+
+        const academicYear = validateInstitutionalText_(
+            request.academicYear, "Academic year", 30, true
+        );
+
+        const status = cleanInput(request.status).toUpperCase();
+
+        if (!INSTITUTIONAL_CONFIG_.ENROLMENT_STATUSES.includes(status)) {
+            throw new Error("Invalid enrolment status.");
+        }
+
+        lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        const sheet = getLearnerEnrolmentsSheet_();
+        const lastRow = sheet.getLastRow();
+
+        if (lastRow < 2) {
+            throw new Error("No enrolment records were found.");
+        }
+
+        const rows = sheet.getRange(
+            2, 1, lastRow - 1, 9
+        ).getValues();
+
+        const matches = [];
+
+        rows.forEach((row, index) => {
+            if (String(row[0] || "").trim() === enrolmentId) {
+                matches.push({
+                    rowNumber: index + 2,
+                    values: row
+                });
+            }
+        });
+
+        if (matches.length !== 1) {
+            throw new Error(
+                matches.length
+                    ? "The enrolment ID is not unique."
+                    : "The specified enrolment record was not found."
+            );
+        }
+
+        const record = matches[0];
+        const learnerUsername = cleanInput(record.values[1]);
+
+        const learner = getInstitutionalUser_(learnerUsername);
+
+        if (learner.role !== ROLES.LEARNER) {
+            throw new Error("The enrolment is not linked to a learner account.");
+        }
+
+        if (status === "ACTIVE") {
+
+            const anotherActiveEnrolment = rows.some((row, index) =>
+                index + 2 !== record.rowNumber &&
+                String(row[1] || "").trim().toLowerCase() ===
+                    learnerUsername.toLowerCase() &&
+                String(row[6] || "").trim().toUpperCase() === "ACTIVE"
+            );
+
+            if (anotherActiveEnrolment) {
+                throw new Error(
+                    "This learner already has another active enrolment."
+                );
+            }
+        }
+
+        sheet.getRange(
+            record.rowNumber, 4, 1, 4
+        ).setValues([[
+            className,
+            stream,
+            academicYear,
+            status
+        ]]);
+
+        // Keep the learner's current class synchronised.
+        getUsersSheet()
+            .getRange(learner.rowNumber, 6)
+            .setValue(className);
+
+        writeAuditLog(
+            session.username,
+            session.role,
+            "LEARNER_ENROLMENT_UPDATED: " + learnerUsername,
+            "SUCCESS",
+            "",
+            ""
+        );
+
+        return {
+            success: true,
+            enrolmentId: enrolmentId,
+            username: learnerUsername,
+            className: className,
+            stream: stream,
+            academicYear: academicYear,
+            status: status,
+            message: "Learner enrolment updated successfully."
+        };
+
+    } catch (error) {
+
+        return {
+            success: false,
+            message: error.message
+        };
+
+    } finally {
+
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
+    }
+}
 
 /************************************************
  * LEARNER TRANSFER — REQUEST
