@@ -626,6 +626,7 @@ function getDashboardActionModule_(action) {
 
     const mapping = {
 
+        // IDENTITY AND ACCESS MANAGEMENT
         getManagedUsers: "identity_access_management",
         createManagedUser: "identity_access_management",
         resetManagedUserPassword: "identity_access_management",
@@ -635,14 +636,19 @@ function getDashboardActionModule_(action) {
         verifyManagedUserAccount: "identity_access_management",
         updateSchoolManagedUserStatus: "identity_access_management",
         resetSchoolManagedUserPassword: "identity_access_management",
+
+        // SECURITY AND COMPLIANCE
         getAccountIntegrityData: "security_compliance",
 
+        // ACADEMIC OPERATIONS
         getCalendarData: "academic_operations",
         saveSchoolCalendarRecord: "academic_operations",
         deleteSchoolCalendarRecord: "academic_operations",
         saveSchoolEvent: "academic_operations",
         deleteSchoolEvent: "academic_operations",
+        academicAdministration: "academic_operations",
 
+        // INSTITUTIONAL MANAGEMENT
         getInstitutionProfile: "institutional_management",
         saveInstitutionProfile: "institutional_management",
         getInstitutionalRecords: "institutional_management",
@@ -650,16 +656,24 @@ function getDashboardActionModule_(action) {
         updateInstitutionalRecordStatus: "institutional_management",
         submitAdmissionApplication: "institutional_management",
         enrolExistingLearner: "institutional_management",
-        requestLearnerTransfer: "institutional_management",
+        updateLearnerEnrolment: "institutional_management",
         approveLearnerTransfer: "institutional_management",
         getAdmissionApplications: "institutional_management",
         reviewAdmissionApplication: "institutional_management",
-        getLearnerTransfers: "institutional_management",
         getLearnerEnrolments: "institutional_management",
 
+        // LEARNER TRANSFER SERVICES
+        // The handlers enforce each action's permitted roles.
+        // This does not grant access to the full Institutional
+        // Management module or its other operations.
+        requestLearnerTransfer: "academic_operations",
+        getLearnerTransfers: "academic_operations",
+        getLearnerTransferHistory: "academic_operations",
+        forwardLearnerTransfer: "academic_operations",
+
+        // DIGITAL LEARNING CENTRE
         getLearningCentreData: "digital_learning_centre",
-manageLearningCentreTasks: "digital_learning_centre",
-academicAdministration: "academic_operations"
+        manageLearningCentreTasks: "digital_learning_centre"
     };
 
     return mapping[action] || null;

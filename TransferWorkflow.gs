@@ -81,7 +81,8 @@ function getTransferWorkflowRequestsSheet_() {
             "DecisionAt",
             "DecisionNote",
             "ParentUsername",
-            "LastUpdatedAt"
+            "LastUpdatedAt",
+            "ForwardedToRole"
         ]
     );
 }

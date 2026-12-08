@@ -3756,6 +3756,11 @@ function forwardLearnerTransfer(request) {
             20
         ).setValue(timestamp);
 
+        sheet.getRange(
+            existing.rowNumber,
+            21
+        ).setValue(forwardToRole);
+
         appendTransferHistory_(
             transferId,
             username,
@@ -3923,6 +3928,22 @@ function approveLearnerTransfer(request) {
             throw new Error(
                 "This request is not awaiting administrative approval."
             );
+        }
+
+        if (currentStatus === "FORWARDED_FOR_APPROVAL") {
+
+            const forwardedToRole = String(
+                row[20] || ""
+            ).trim().toUpperCase();
+
+            if (
+                forwardedToRole &&
+                forwardedToRole !== session.role
+            ) {
+                throw new Error(
+                    "This request was forwarded to a different administrator role."
+                );
+            }
         }
 
         const username = cleanInput(row[1]);
@@ -4113,7 +4134,7 @@ function approveLearnerTransfer(request) {
                     existing.rowNumber,
                     1,
                     1,
-                    20
+                    row.length
                 ).setValues([row]);
 
                 throw writeError;
