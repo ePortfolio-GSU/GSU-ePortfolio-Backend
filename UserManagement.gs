@@ -4485,8 +4485,12 @@ function getLearnerTransfers(request) {
             "SUBMITTED_TO_CLASS_MANAGER",
             "FORWARDED_FOR_APPROVAL",
             "PENDING_ADMIN_APPROVAL",
-            "APPROVED",
-            "REJECTED"
+            "ADMIN_APPROVED_AWAITING_CLASS_MANAGER_CONFIRMATION",
+            "WAITING_FOR_FORMER_CLASS_MANAGER_CLEARANCE",
+            "WAITING_FOR_RECEIVING_CLASS_MANAGER_APPROVAL",
+            "ADMIN_REJECTED",
+            "CLASS_MANAGER_REJECTED",
+            "TRANSFER_COMPLETED"
         ];
 
         if (
@@ -4534,8 +4538,17 @@ function getLearnerTransfers(request) {
         }
 
         const rows = sheet.getRange(
-            2, 1, lastRow - 1, 21
+            2, 1, lastRow - 1, 33
         ).getValues();
+
+        const toISO = value => {
+
+            if (value instanceof Date) {
+                return value.toISOString();
+            }
+
+            return String(value || "");
+        };
 
         const transfers = [];
 
@@ -4563,6 +4576,18 @@ function getLearnerTransfers(request) {
                 row[11] || ""
             ).trim().toLowerCase();
 
+            const originalClassManager = String(
+                row[10] || ""
+            ).trim().toLowerCase();
+
+            const receivingManager = String(
+                row[24] || ""
+            ).trim().toLowerCase();
+
+            const formerManager = String(
+                row[28] || ""
+            ).trim().toLowerCase();
+
             let authorized = false;
 
             if (
@@ -4584,41 +4609,12 @@ function getLearnerTransfers(request) {
 
             } else if (session.role === ROLES.TEACHER) {
 
-                // Teachers may track requests they initiated
-                // or personally forwarded.
                 authorized =
                     actorUsername === requestedBy ||
-                    actorUsername === forwardedBy;
-
-                // The currently assigned Class Manager may
-                // also access requests awaiting class handling.
-                if (
-                    !authorized &&
-                    (
-                        status === "SUBMITTED_TO_CLASS_MANAGER" ||
-                        status === "FORWARDED_FOR_APPROVAL"
-                    )
-                ) {
-
-                    try {
-
-                        const manager =
-                            getTransferClassManager_(username);
-
-                        const managerUsername = String(
-                            manager.username ||
-                            manager.teacherUsername ||
-                            ""
-                        ).trim().toLowerCase();
-
-                        authorized =
-                            managerUsername === actorUsername;
-
-                    } catch (error) {
-
-                        authorized = false;
-                    }
-                }
+                    actorUsername === forwardedBy ||
+                    actorUsername === originalClassManager ||
+                    actorUsername === receivingManager ||
+                    actorUsername === formerManager;
             }
 
             if (!authorized) {
@@ -4630,6 +4626,7 @@ function getLearnerTransfers(request) {
                 transferId: String(row[0] || ""),
                 username: username,
                 fullName: String(row[2] || ""),
+
                 fromClass: String(row[3] || ""),
                 toClass: String(row[4] || ""),
                 reason: String(row[5] || ""),
@@ -4637,35 +4634,38 @@ function getLearnerTransfers(request) {
 
                 requestedBy: String(row[7] || ""),
                 requestedByRole: String(row[8] || ""),
-
-                requestedAt: row[9] instanceof Date
-                    ? row[9].toISOString()
-                    : String(row[9] || ""),
+                requestedAt: toISO(row[9]),
 
                 classManagerUsername: String(row[10] || ""),
 
                 forwardedBy: String(row[11] || ""),
                 forwardedByRole: String(row[12] || ""),
-
-                forwardedAt: row[13] instanceof Date
-                    ? row[13].toISOString()
-                    : String(row[13] || ""),
+                forwardedAt: toISO(row[13]),
 
                 decisionBy: String(row[14] || ""),
                 decisionRole: String(row[15] || ""),
-
-                decisionAt: row[16] instanceof Date
-                    ? row[16].toISOString()
-                    : String(row[16] || ""),
-
+                decisionAt: toISO(row[16]),
                 decisionNote: String(row[17] || ""),
+
                 parentUsername: String(row[18] || ""),
+                lastUpdatedAt: toISO(row[19]),
+                forwardedToRole: String(row[20] || ""),
 
-                lastUpdatedAt: row[19] instanceof Date
-                    ? row[19].toISOString()
-                    : String(row[19] || ""),
+                grade: String(row[21] || ""),
+                fromStream: String(row[22] || ""),
+                toStream: String(row[23] || ""),
 
-                forwardedToRole: String(row[20] || "")
+                receivingManagerUsername: String(row[24] || ""),
+                receivingManagerDecision: String(row[25] || ""),
+                receivingManagerNote: String(row[26] || ""),
+                receivingManagerDecisionAt: toISO(row[27]),
+
+                formerManagerUsername: String(row[28] || ""),
+                formerManagerDecision: String(row[29] || ""),
+                formerManagerNote: String(row[30] || ""),
+                formerManagerDecisionAt: toISO(row[31]),
+
+                completedAt: toISO(row[32])
             });
         });
 
