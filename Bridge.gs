@@ -342,39 +342,46 @@ function bridge(request) {
     );
 
     case "requestLearnerTransfer":
-    return captureBridgeAccess_(
-        request,
-        action,
-        () => requestLearnerTransfer(request)
-    );
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => requestLearnerTransfer(request)
+        );
 
-case "forwardLearnerTransfer":
-    return captureBridgeAccess_(
-        request,
-        action,
-        () => forwardLearnerTransfer(request)
-    );
+    case "forwardLearnerTransfer":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => forwardLearnerTransfer(request)
+        );
 
-case "approveLearnerTransfer":
-    return captureBridgeAccess_(
-        request,
-        action,
-        () => approveLearnerTransfer(request)
-    );
+    case "approveLearnerTransfer":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => approveLearnerTransfer(request)
+        );
 
-case "getLearnerTransfers":
-    return captureBridgeAccess_(
-        request,
-        action,
-        () => getLearnerTransfers(request)
-    );
+    case "decideLearnerTransferClassManager":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => decideLearnerTransferClassManager(request)
+        );
 
-case "getLearnerTransferHistory":
-    return captureBridgeAccess_(
-        request,
-        action,
-        () => getLearnerTransferHistory(request)
-    );
+    case "getLearnerTransfers":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => getLearnerTransfers(request)
+        );
+
+    case "getLearnerTransferHistory":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => getLearnerTransferHistory(request)
+        );
 
 case "getAdmissionApplications":
         return captureBridgeAccess_(

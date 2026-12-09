@@ -1,6 +1,7 @@
 /*******************************************************
  * GSU AEGIS — LEARNER TRANSFER WORKFLOW
- * Secure transfer records and workflow history.
+ * Stream transfer schema, allocation verification
+ * and immutable workflow history.
  *******************************************************/
 
 const TRANSFER_WORKFLOW_CONFIG_ = {
@@ -8,10 +9,60 @@ const TRANSFER_WORKFLOW_CONFIG_ = {
     HISTORY: "LearnerTransferHistory"
 };
 
+const TRANSFER_REQUEST_HEADERS_ = [
+    "TransferID",
+    "Username",
+    "FullName",
+    "FromClass",
+    "ToClass",
+    "Reason",
+    "Status",
+    "RequestedBy",
+    "RequestedByRole",
+    "RequestedAt",
+    "ClassManagerUsername",
+    "ForwardedBy",
+    "ForwardedByRole",
+    "ForwardedAt",
+    "DecisionBy",
+    "DecisionRole",
+    "DecisionAt",
+    "DecisionNote",
+    "ParentUsername",
+    "LastUpdatedAt",
+    "ForwardedToRole",
+    "Grade",
+    "FromStream",
+    "ToStream",
+    "ReceivingManagerUsername",
+    "ReceivingManagerDecision",
+    "ReceivingManagerNote",
+    "ReceivingManagerDecisionAt",
+    "FormerManagerUsername",
+    "FormerManagerDecision",
+    "FormerManagerNote",
+    "FormerManagerDecisionAt",
+    "CompletedAt"
+];
+
+const TRANSFER_HISTORY_HEADERS_ = [
+    "EventID",
+    "TransferID",
+    "Username",
+    "EventType",
+    "PreviousStatus",
+    "NewStatus",
+    "Note",
+    "ActorUsername",
+    "ActorRole",
+    "EventAt"
+];
+
 
 /**
  * Creates or validates a workflow sheet.
- * Existing records are never overwritten.
+ * New columns are appended only; existing records
+ * and existing column positions are preserved.
  */
 function getTransferWorkflowSheet_(name, headers) {
 
@@ -28,67 +79,90 @@ function getTransferWorkflowSheet_(name, headers) {
         return sheet;
     }
 
-    if (sheet.getMaxColumns() < headers.length) {
-        sheet.insertColumnsAfter(
-            sheet.getMaxColumns(),
-            headers.length - sheet.getMaxColumns()
-        );
+    const existingColumnCount = Math.max(
+        sheet.getLastColumn(),
+        1
+    );
+
+    const existingHeaders = sheet.getRange(
+        1,
+        1,
+        1,
+        existingColumnCount
+    ).getDisplayValues()[0].map(value =>
+        String(value || "").trim()
+    );
+
+    for (let i = 0; i < Math.min(existingHeaders.length, headers.length); i++) {
+        if (
+            existingHeaders[i] &&
+            existingHeaders[i] !== headers[i]
+        ) {
+            throw new Error(
+                "Transfer workflow schema conflict in " +
+                name + " at column " + (i + 1) +
+                ". Expected " + headers[i] +
+                " but found " + existingHeaders[i] + "."
+            );
+        }
     }
 
-    const existing = sheet.getRange(
-        1, 1, 1, headers.length
-    ).getDisplayValues()[0];
+    const missingHeaders = [];
 
-    headers.forEach((header, index) => {
-
-        const currentHeader = String(
-            existing[index] || ""
-        ).trim();
-
-        if (currentHeader === header) {
-            return;
+    for (let i = 0; i < headers.length; i++) {
+        if (existingHeaders[i] === headers[i]) {
+            continue;
         }
 
-        // Only permit a missing final header.
-        if (
-            !currentHeader &&
-            index === headers.length - 1
-        ) {
+        if (existingHeaders[i]) {
+            throw new Error(
+                "Transfer workflow schema conflict in " +
+                name + ". Existing column order cannot be changed."
+            );
+        }
 
-            // Never place a new header above existing data.
-            if (sheet.getLastRow() > 1) {
+        if (i < existingHeaders.length) {
+            const columnData = sheet.getRange(
+                2,
+                i + 1,
+                Math.max(sheet.getMaxRows() - 1, 1),
+                1
+            ).getDisplayValues();
 
-                const columnData = sheet.getRange(
-                    2,
-                    index + 1,
-                    sheet.getLastRow() - 1,
-                    1
-                ).getDisplayValues();
-
-                const containsData = columnData.some(
-                    cell => String(cell[0] || "").trim() !== ""
+            if (columnData.some(cell =>
+                String(cell[0] || "").trim() !== ""
+            )) {
+                throw new Error(
+                    "Cannot safely add " + headers[i] +
+                    " because its destination column contains data."
                 );
-
-                if (containsData) {
-                    throw new Error(
-                        "Transfer workflow schema conflict in " +
-                        name +
-                        ". The new column contains existing data."
-                    );
-                }
             }
-
-            sheet.getRange(1, index + 1).setValue(header);
-            existing[index] = header;
-            return;
         }
 
-        throw new Error(
-            "Transfer workflow schema conflict in " +
-            name + ". Expected: " + header
-        );
-    });
+        missingHeaders.push({
+            index: i,
+            header: headers[i]
+        });
+    }
 
+    if (missingHeaders.length) {
+
+        const requiredColumns = headers.length;
+
+        if (sheet.getMaxColumns() < requiredColumns) {
+            sheet.insertColumnsAfter(
+                sheet.getMaxColumns(),
+                requiredColumns - sheet.getMaxColumns()
+            );
+        }
+
+        missingHeaders.forEach(item => {
+            sheet.getRange(1, item.index + 1)
+                .setValue(item.header);
+        });
+    }
+
+    sheet.setFrozenRows(1);
     return sheet;
 }
 
@@ -97,32 +171,9 @@ function getTransferWorkflowSheet_(name, headers) {
  * Transfer request records.
  */
 function getTransferWorkflowRequestsSheet_() {
-
     return getTransferWorkflowSheet_(
         TRANSFER_WORKFLOW_CONFIG_.REQUESTS,
-        [
-            "TransferID",
-            "Username",
-            "FullName",
-            "FromClass",
-            "ToClass",
-            "Reason",
-            "Status",
-            "RequestedBy",
-            "RequestedByRole",
-            "RequestedAt",
-            "ClassManagerUsername",
-            "ForwardedBy",
-            "ForwardedByRole",
-            "ForwardedAt",
-            "DecisionBy",
-            "DecisionRole",
-            "DecisionAt",
-            "DecisionNote",
-            "ParentUsername",
-            "LastUpdatedAt",
-            "ForwardedToRole"
-        ]
+        TRANSFER_REQUEST_HEADERS_
     );
 }
 
@@ -131,35 +182,27 @@ function getTransferWorkflowRequestsSheet_() {
  * Permanent chronological transfer history.
  */
 function getTransferWorkflowHistorySheet_() {
-
     return getTransferWorkflowSheet_(
         TRANSFER_WORKFLOW_CONFIG_.HISTORY,
-        [
-            "EventID",
-            "TransferID",
-            "Username",
-            "EventType",
-            "PreviousStatus",
-            "NewStatus",
-            "Note",
-            "ActorUsername",
-            "ActorRole",
-            "EventAt"
-        ]
+        TRANSFER_HISTORY_HEADERS_
     );
 }
 
 
 /**
- * Resolves the active Class Manager assigned to
- * the learner's current grade, class and stream.
+ * Resolves the active Class Manager for a learner's
+ * currently registered grade, class and stream.
  */
 function getTransferClassManager_(learnerUsername) {
 
+    const normalizedUsername = String(
+        learnerUsername || ""
+    ).trim().toLowerCase();
+
     const learner = getAcademicLearnerRecords_().find(
         item =>
-            String(item.username).toLowerCase() ===
-            String(learnerUsername).toLowerCase()
+            String(item.username || "").trim().toLowerCase() ===
+            normalizedUsername
     );
 
     if (!learner) {
@@ -171,8 +214,9 @@ function getTransferClassManager_(learnerUsername) {
     const assignments = getAcademicTeacherAssignments_();
 
     const manager = assignments.find(item =>
-        item.type === "CLASS_TEACHER" &&
-        String(item.teacherUsername).trim() !== "" &&
+        String(item.type || "").trim().toUpperCase() ===
+            "CLASS_TEACHER" &&
+        String(item.teacherUsername || "").trim() !== "" &&
         academicKey_(
             item.grade,
             item.className,
@@ -184,22 +228,72 @@ function getTransferClassManager_(learnerUsername) {
         ) &&
         (
             !item.academicYear ||
-            item.academicYear === learner.academicYear
+            String(item.academicYear).trim() ===
+                String(learner.academicYear).trim()
         )
     );
 
     if (!manager) {
         throw new Error(
-            "No active Class Manager is allocated to the learner's current class."
+            "No active Class Manager is allocated to the learner's current stream."
         );
     }
 
     return {
-        username: manager.teacherUsername,
-        grade: manager.grade,
-        className: manager.className,
-        stream: manager.stream,
-        academicYear: manager.academicYear
+        username: String(manager.teacherUsername).trim(),
+        grade: String(manager.grade || "").trim(),
+        className: String(manager.className || "").trim(),
+        stream: String(manager.stream || "").trim(),
+        academicYear: String(manager.academicYear || "").trim()
+    };
+}
+
+
+/**
+ * Resolves the active Class Manager for a destination
+ * stream within the learner's existing grade.
+ */
+function getTransferDestinationManager_(
+    grade,
+    className,
+    stream,
+    academicYear
+) {
+
+    const assignments = getAcademicTeacherAssignments_();
+
+    const manager = assignments.find(item =>
+        String(item.type || "").trim().toUpperCase() ===
+            "CLASS_TEACHER" &&
+        String(item.teacherUsername || "").trim() !== "" &&
+        academicKey_(
+            item.grade,
+            item.className,
+            item.stream
+        ) === academicKey_(
+            grade,
+            className,
+            stream
+        ) &&
+        (
+            !item.academicYear ||
+            String(item.academicYear).trim() ===
+                String(academicYear || "").trim()
+        )
+    );
+
+    if (!manager) {
+        throw new Error(
+            "No active Class Manager is allocated to the destination stream."
+        );
+    }
+
+    return {
+        username: String(manager.teacherUsername).trim(),
+        grade: String(manager.grade || "").trim(),
+        className: String(manager.className || "").trim(),
+        stream: String(manager.stream || "").trim(),
+        academicYear: String(manager.academicYear || "").trim()
     };
 }
 

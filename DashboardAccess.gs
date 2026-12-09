@@ -663,13 +663,11 @@ function getDashboardActionModule_(action) {
         getLearnerEnrolments: "institutional_management",
 
         // LEARNER TRANSFER SERVICES
-        // The handlers enforce each action's permitted roles.
-        // This does not grant access to the full Institutional
-        // Management module or its other operations.
         requestLearnerTransfer: "academic_operations",
         getLearnerTransfers: "academic_operations",
         getLearnerTransferHistory: "academic_operations",
         forwardLearnerTransfer: "academic_operations",
+        decideLearnerTransferClassManager: "academic_operations",
 
         // DIGITAL LEARNING CENTRE
         getLearningCentreData: "digital_learning_centre",
