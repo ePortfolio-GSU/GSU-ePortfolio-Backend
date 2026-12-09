@@ -3372,23 +3372,20 @@ function requestLearnerTransfer(request) {
             throw new Error("Authentication required.");
         }
 
-        const permittedRoles = [
-            ROLES.ICT_ADMIN,
-            ROLES.SCHOOL_ADMIN,
-            ROLES.TEACHER,
-            ROLES.LEARNER,
-            ROLES.PARENT
-        ];
-
-        if (!permittedRoles.includes(session.role)) {
+        if (
+            ![
+                ROLES.LEARNER,
+                ROLES.PARENT
+            ].includes(session.role)
+        ) {
             throw new Error(
-                "You are not authorized to submit this transfer request."
+                "Only a learner or the learner's linked parent may submit a stream transfer request."
             );
         }
 
-        const toClass = validateInstitutionalText_(
-            request.toClass,
-            "Destination class",
+        const toStream = validateInstitutionalText_(
+            request.toStream,
+            "Destination stream",
             60,
             true
         );
@@ -3408,13 +3405,13 @@ function requestLearnerTransfer(request) {
 
         if (session.role === ROLES.LEARNER) {
 
-            learnerUsername = session.username;
+            learnerUsername = cleanInput(session.username);
 
-        } else if (session.role === ROLES.PARENT) {
+        } else {
 
-            const profileIndex = getUserProfileStorageIndex_();
-            const parentProfile = profileIndex[
-                String(session.username).toLowerCase()
+            const profiles = getUserProfileStorageIndex_();
+            const parentProfile = profiles[
+                String(session.username).trim().toLowerCase()
             ];
 
             if (
@@ -3427,13 +3424,11 @@ function requestLearnerTransfer(request) {
                 );
             }
 
-            learnerUsername = parentProfile.linkedLearnerUsername;
-            parentUsername = session.username;
+            learnerUsername = cleanInput(
+                parentProfile.linkedLearnerUsername
+            );
 
-        } else {
-
-            learnerUsername = cleanInput(request.username);
-
+            parentUsername = cleanInput(session.username);
         }
 
         if (!learnerUsername) {
@@ -3442,75 +3437,84 @@ function requestLearnerTransfer(request) {
 
         const learner = getInstitutionalUser_(learnerUsername);
 
-        if (learner.role !== ROLES.LEARNER) {
+        if (
+            !learner ||
+            learner.role !== ROLES.LEARNER ||
+            learner.status !== ACCOUNT_STATUS.ACTIVE
+        ) {
             throw new Error(
-                "The selected account is not a learner account."
+                "The linked learner account is missing or inactive."
             );
         }
 
-        if (learner.status !== ACCOUNT_STATUS.ACTIVE) {
-            throw new Error("The learner account is not active.");
+        const academicRecords = getAcademicLearnerRecords_();
+
+        const academicRecord = academicRecords.find(item =>
+            String(item.username || "").trim().toLowerCase() ===
+            learnerUsername.toLowerCase()
+        );
+
+        if (!academicRecord) {
+            throw new Error(
+                "The learner has no active academic enrolment."
+            );
         }
 
-        if (!learner.className) {
+        const grade = cleanInput(academicRecord.grade);
+        const className = cleanInput(academicRecord.className);
+        const fromStream = cleanInput(academicRecord.stream);
+        const academicYear = cleanInput(academicRecord.academicYear);
+
+        if (
+            !grade ||
+            !className ||
+            !fromStream ||
+            !academicYear
+        ) {
             throw new Error(
-                "The learner has no current class assignment."
+                "The learner's active enrolment is missing grade, class, stream or academic year information."
             );
         }
 
         if (
-            learner.className.toLowerCase() ===
-            toClass.toLowerCase()
+            fromStream.toLowerCase() ===
+            toStream.toLowerCase()
         ) {
             throw new Error(
-                "The destination class is the learner's current class."
+                "The destination stream is already the learner's current stream."
             );
         }
 
-        let classManager = null;
-        let initialStatus = "PENDING_ADMIN_APPROVAL";
+        const formerManager = getTransferClassManager_(
+            learnerUsername
+        );
+
+        const receivingManager = getTransferDestinationManager_(
+            grade,
+            className,
+            toStream,
+            academicYear
+        );
 
         if (
-            session.role === ROLES.LEARNER ||
-            session.role === ROLES.PARENT
+            String(formerManager.username).trim().toLowerCase() ===
+            String(receivingManager.username).trim().toLowerCase()
         ) {
-
-            classManager = getTransferClassManager_(
-                learner.username
+            throw new Error(
+                "The same teacher is allocated as Class Manager for both streams. The transfer requires separate receiving and former Class Managers."
             );
-
-            initialStatus = "SUBMITTED_TO_CLASS_MANAGER";
-
-        } else if (session.role === ROLES.TEACHER) {
-
-            classManager = getTransferClassManager_(
-                learner.username
-            );
-
-            const managerUsername = String(
-                classManager.username ||
-                classManager.teacherUsername ||
-                ""
-            ).trim().toLowerCase();
-
-            if (
-                managerUsername !==
-                String(session.username).trim().toLowerCase()
-            ) {
-                throw new Error(
-                    "Only the assigned Class Manager may submit a transfer request for this learner."
-                );
-            }
-
         }
 
         const sheet = getTransferWorkflowRequestsSheet_();
         const lastRow = sheet.getLastRow();
 
-        const pendingStatuses = [
+        const activeStatuses = [
             "SUBMITTED_TO_CLASS_MANAGER",
             "FORWARDED_FOR_APPROVAL",
-            "PENDING_ADMIN_APPROVAL"
+            "PENDING_ADMIN_APPROVAL",
+            "ADMIN_APPROVED_AWAITING_CLASS_MANAGER_CONFIRMATION",
+            "WAITING_FOR_FORMER_CLASS_MANAGER_CLEARANCE",
+            "WAITING_FOR_RECEIVING_CLASS_MANAGER_APPROVAL"
         ];
 
         if (lastRow >= 2) {
@@ -3519,7 +3523,7 @@ function requestLearnerTransfer(request) {
                 2,
                 1,
                 lastRow - 1,
-                20
+                33
             ).getValues();
 
             const duplicate = existingRows.some(row => {
@@ -3533,11 +3537,9 @@ function requestLearnerTransfer(request) {
                 ).trim().toUpperCase();
 
                 return (
-                    existingUsername ===
-                    learner.username.toLowerCase() &&
-                    pendingStatuses.includes(existingStatus)
+                    existingUsername === learnerUsername.toLowerCase() &&
+                    activeStatuses.includes(existingStatus)
                 );
-
             });
 
             if (duplicate) {
@@ -3550,44 +3552,53 @@ function requestLearnerTransfer(request) {
         const transferId = Utilities.getUuid();
         const timestamp = new Date();
 
-        const classManagerUsername = classManager
-            ? String(
-                classManager.username ||
-                classManager.teacherUsername ||
-                ""
-            ).trim()
-            : "";
+        const row = [
+            transferId,                         // 1 TransferID
+            learnerUsername,                    // 2 Username
+            learner.fullName,                   // 3 FullName
+            className,                          // 4 FromClass
+            className,                          // 5 ToClass (same class)
+            reason,                             // 6 Reason
+            "SUBMITTED_TO_CLASS_MANAGER",       // 7 Status
+            session.username,                   // 8 RequestedBy
+            session.role,                       // 9 RequestedByRole
+            timestamp,                          // 10 RequestedAt
+            formerManager.username,             // 11 ClassManagerUsername
+            "",                                 // 12 ForwardedBy
+            "",                                 // 13 ForwardedByRole
+            "",                                 // 14 ForwardedAt
+            "",                                 // 15 DecisionBy
+            "",                                 // 16 DecisionRole
+            "",                                 // 17 DecisionAt
+            "",                                 // 18 DecisionNote
+            parentUsername,                     // 19 ParentUsername
+            timestamp,                          // 20 LastUpdatedAt
+            "",                                 // 21 ForwardedToRole
+            grade,                              // 22 Grade
+            fromStream,                         // 23 FromStream
+            toStream,                           // 24 ToStream
+            receivingManager.username,          // 25 ReceivingManagerUsername
+            "PENDING",                          // 26 ReceivingManagerDecision
+            "",                                 // 27 ReceivingManagerNote
+            "",                                 // 28 ReceivingManagerDecisionAt
+            formerManager.username,             // 29 FormerManagerUsername
+            "PENDING",                          // 30 FormerManagerDecision
+            "",                                 // 31 FormerManagerNote
+            "",                                 // 32 FormerManagerDecisionAt
+            ""                                  // 33 CompletedAt
+        ];
 
-        sheet.appendRow([
-            transferId,
-            learner.username,
-            learner.fullName,
-            learner.className,
-            toClass,
-            reason,
-            initialStatus,
-            session.username,
-            session.role,
-            timestamp,
-            classManagerUsername,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            parentUsername,
-            timestamp
-        ]);
+        sheet.appendRow(row);
 
         appendTransferHistory_(
             transferId,
-            learner.username,
-            "SUBMITTED",
+            learnerUsername,
+            "STREAM_TRANSFER_SUBMITTED",
             "",
-            initialStatus,
-            reason,
+            "SUBMITTED_TO_CLASS_MANAGER",
+            "Current stream: " + fromStream +
+                ". Requested stream: " + toStream +
+                ". Reason: " + reason,
             session.username,
             session.role
         );
@@ -3595,7 +3606,7 @@ function requestLearnerTransfer(request) {
         writeAuditLog(
             session.username,
             session.role,
-            "LEARNER_TRANSFER_SUBMITTED: " + transferId,
+            "LEARNER_STREAM_TRANSFER_SUBMITTED: " + transferId,
             "SUCCESS",
             "",
             ""
@@ -3604,11 +3615,12 @@ function requestLearnerTransfer(request) {
         return {
             success: true,
             transferId: transferId,
-            status: initialStatus,
-            classManagerUsername: classManagerUsername,
-            message: initialStatus === "SUBMITTED_TO_CLASS_MANAGER"
-                ? "Transfer request submitted to the Class Manager."
-                : "Transfer request submitted for administrative approval."
+            status: "SUBMITTED_TO_CLASS_MANAGER",
+            fromStream: fromStream,
+            toStream: toStream,
+            classManagerUsername: formerManager.username,
+            receivingManagerUsername: receivingManager.username,
+            message: "Stream transfer request submitted to the current Class Manager."
         };
 
     } catch (error) {
@@ -3642,11 +3654,12 @@ function forwardLearnerTransfer(request) {
 
         if (session.role !== ROLES.TEACHER) {
             throw new Error(
-                "Only an assigned Class Manager may forward transfer requests."
+                "Only the assigned current Class Manager may forward this request."
             );
         }
 
         const transferId = cleanInput(request.transferId);
+
         const forwardToRole = cleanInput(
             request.forwardToRole
         ).toUpperCase();
@@ -3683,7 +3696,13 @@ function forwardLearnerTransfer(request) {
             transferId
         );
 
-        const row = existing.row;
+        const row = existing.row.slice();
+
+        if (row.length < 33) {
+            throw new Error(
+                "The transfer record does not contain the required 33-column schema."
+            );
+        }
 
         if (
             String(row[6] || "").trim().toUpperCase() !==
@@ -3702,6 +3721,32 @@ function forwardLearnerTransfer(request) {
             );
         }
 
+        const academicRecords = getAcademicLearnerRecords_();
+
+        const academicRecord = academicRecords.find(item =>
+            String(item.username || "").trim().toLowerCase() ===
+            username.toLowerCase()
+        );
+
+        if (!academicRecord) {
+            throw new Error(
+                "The learner no longer has an active academic enrolment."
+            );
+        }
+
+        if (
+            String(academicRecord.className || "").trim().toLowerCase() !==
+                String(row[3] || "").trim().toLowerCase() ||
+            String(academicRecord.stream || "").trim().toLowerCase() !==
+                String(row[22] || "").trim().toLowerCase() ||
+            String(academicRecord.grade || "").trim().toLowerCase() !==
+                String(row[21] || "").trim().toLowerCase()
+        ) {
+            throw new Error(
+                "The learner's active class, stream or grade has changed since this request was submitted. The request cannot be forwarded."
+            );
+        }
+
         const classManager = getTransferClassManager_(username);
 
         const assignedManagerUsername = String(
@@ -3710,13 +3755,16 @@ function forwardLearnerTransfer(request) {
             ""
         ).trim().toLowerCase();
 
+        const actingUsername = String(
+            session.username || ""
+        ).trim().toLowerCase();
+
         if (
             !assignedManagerUsername ||
-            assignedManagerUsername !==
-            String(session.username).trim().toLowerCase()
+            assignedManagerUsername !== actingUsername
         ) {
             throw new Error(
-                "You are not the assigned Class Manager for this learner."
+                "You are not the learner's currently assigned Class Manager."
             );
         }
 
@@ -3735,37 +3783,27 @@ function forwardLearnerTransfer(request) {
 
         const timestamp = new Date();
 
-        sheet.getRange(
-            existing.rowNumber,
-            7
-        ).setValue("FORWARDED_FOR_APPROVAL");
+        const previousStatus = String(row[6] || "");
+
+        row[6] = "FORWARDED_FOR_APPROVAL";
+        row[11] = session.username;
+        row[12] = session.role;
+        row[13] = timestamp;
+        row[19] = timestamp;
+        row[20] = forwardToRole;
 
         sheet.getRange(
             existing.rowNumber,
-            12,
             1,
-            3
-        ).setValues([[
-            session.username,
-            session.role,
-            timestamp
-        ]]);
-
-        sheet.getRange(
-            existing.rowNumber,
-            20
-        ).setValue(timestamp);
-
-        sheet.getRange(
-            existing.rowNumber,
-            21
-        ).setValue(forwardToRole);
+            1,
+            33
+        ).setValues([row]);
 
         appendTransferHistory_(
             transferId,
             username,
             "FORWARDED",
-            "SUBMITTED_TO_CLASS_MANAGER",
+            previousStatus,
             "FORWARDED_FOR_APPROVAL",
             "Forwarded to " + forwardToRole +
                 (note ? ". " + note : ""),
@@ -3776,8 +3814,8 @@ function forwardLearnerTransfer(request) {
         writeAuditLog(
             session.username,
             session.role,
-            "LEARNER_TRANSFER_FORWARDED: " + transferId +
-                " TO " + forwardToRole,
+            "LEARNER_STREAM_TRANSFER_FORWARDED: " +
+                transferId + " TO " + forwardToRole,
             "SUCCESS",
             "",
             ""
@@ -3788,8 +3826,8 @@ function forwardLearnerTransfer(request) {
             transferId: transferId,
             status: "FORWARDED_FOR_APPROVAL",
             forwardedToRole: forwardToRole,
-            message: "Transfer request forwarded to " +
-                forwardToRole + " for review."
+            message: "Stream transfer request forwarded to " +
+                forwardToRole + " for administrative review."
         };
 
     } catch (error) {
@@ -3893,7 +3931,7 @@ function approveLearnerTransfer(request) {
             request.decisionNote || "",
             "Decision note",
             1500,
-            false
+            decision === "REJECTED"
         );
 
         if (!transferId) {
@@ -3902,6 +3940,12 @@ function approveLearnerTransfer(request) {
 
         if (!["APPROVED", "REJECTED"].includes(decision)) {
             throw new Error("Select APPROVED or REJECTED.");
+        }
+
+        if (decision === "REJECTED" && !decisionNote) {
+            throw new Error(
+                "A reason is required when rejecting a transfer request."
+            );
         }
 
         lock = LockService.getScriptLock();
@@ -3914,7 +3958,14 @@ function approveLearnerTransfer(request) {
             transferId
         );
 
-        const row = existing.row;
+        const row = existing.row.slice();
+
+        if (row.length < 33) {
+            throw new Error(
+                "The transfer record does not contain the required 33-column schema."
+            );
+        }
+
         const currentStatus = String(row[6] || "")
             .trim()
             .toUpperCase();
@@ -3960,48 +4011,59 @@ function approveLearnerTransfer(request) {
 
             const learner = getInstitutionalUser_(username);
 
-            if (learner.role !== ROLES.LEARNER) {
+            if (
+                !learner ||
+                learner.role !== ROLES.LEARNER ||
+                learner.status !== ACCOUNT_STATUS.ACTIVE
+            ) {
                 throw new Error(
-                    "The associated account is not a learner."
+                    "The associated learner account is missing or inactive."
                 );
             }
 
-            if (learner.status !== ACCOUNT_STATUS.ACTIVE) {
+            const grade = cleanInput(row[21]);
+            const fromStream = cleanInput(row[22]);
+            const toStream = cleanInput(row[23]);
+            const className = cleanInput(row[3]);
+
+            if (!grade || !className || !fromStream || !toStream) {
                 throw new Error(
-                    "The learner account is not active."
+                    "The transfer record is missing its grade, class or stream information."
                 );
             }
 
-            const fromClass = cleanInput(row[3]);
+            if (
+                fromStream.toLowerCase() ===
+                toStream.toLowerCase()
+            ) {
+                throw new Error(
+                    "The destination stream is already the learner's current stream."
+                );
+            }
 
-            const destinationClass = validateInstitutionalText_(
-                row[4],
-                "Destination class",
-                60,
-                true
+            const academicRecords = getAcademicLearnerRecords_();
+
+            const academicRecord = academicRecords.find(item =>
+                String(item.username || "").trim().toLowerCase() ===
+                username.toLowerCase()
             );
 
-            if (!fromClass || !learner.className) {
+            if (!academicRecord) {
                 throw new Error(
-                    "The transfer request or learner account has no valid current class."
+                    "The learner no longer has an active academic enrolment."
                 );
             }
 
             if (
-                learner.className.toLowerCase() !==
-                fromClass.toLowerCase()
+                String(academicRecord.className || "").trim().toLowerCase() !==
+                    className.toLowerCase() ||
+                String(academicRecord.stream || "").trim().toLowerCase() !==
+                    fromStream.toLowerCase() ||
+                String(academicRecord.grade || "").trim().toLowerCase() !==
+                    grade.toLowerCase()
             ) {
                 throw new Error(
-                    "The learner's current class has changed. Review the request again."
-                );
-            }
-
-            if (
-                learner.className.toLowerCase() ===
-                destinationClass.toLowerCase()
-            ) {
-                throw new Error(
-                    "The destination class is already the learner's current class."
+                    "The learner's active grade, class or stream has changed. Review the request again."
                 );
             }
 
@@ -4010,12 +4072,15 @@ function approveLearnerTransfer(request) {
 
             if (enrolmentLastRow < 2) {
                 throw new Error(
-                    "No existing enrolment record was found. The transfer cannot be approved safely."
+                    "No existing learner enrolment was found."
                 );
             }
 
             const enrolments = enrolmentSheet.getRange(
-                2, 1, enrolmentLastRow - 1, 9
+                2,
+                1,
+                enrolmentLastRow - 1,
+                9
             ).getValues();
 
             const activeEnrolments = [];
@@ -4024,7 +4089,7 @@ function approveLearnerTransfer(request) {
 
                 if (
                     String(enrolment[1] || "").trim().toLowerCase() ===
-                        learner.username.toLowerCase() &&
+                        username.toLowerCase() &&
                     String(enrolment[6] || "").trim().toUpperCase() ===
                         "ACTIVE"
                 ) {
@@ -4037,141 +4102,120 @@ function approveLearnerTransfer(request) {
 
             if (activeEnrolments.length !== 1) {
                 throw new Error(
-                    "The learner must have exactly one active enrolment before this transfer can be approved."
+                    "The learner must have exactly one active enrolment."
                 );
             }
 
-            const activeEnrolment = activeEnrolments[0];
-            const enrolmentData = activeEnrolment.data;
+            const activeEnrolment = activeEnrolments[0].data;
 
             if (
-                String(enrolmentData[3] || "").trim().toLowerCase() !==
-                learner.className.toLowerCase()
+                String(activeEnrolment[3] || "").trim().toLowerCase() !==
+                    className.toLowerCase() ||
+                String(activeEnrolment[4] || "").trim().toLowerCase() !==
+                    fromStream.toLowerCase() ||
+                !String(activeEnrolment[5] || "").trim()
             ) {
                 throw new Error(
-                    "The active enrolment class does not match the learner's current class. Correct the enrolment record before approving this transfer."
+                    "The active enrolment does not match the requested learner class and current stream, or has no academic year."
                 );
             }
 
-            const academicYear = String(enrolmentData[5] || "").trim();
+            const academicYear = String(
+                activeEnrolment[5] || ""
+            ).trim();
 
-            if (!academicYear) {
+            const formerManager = getTransferClassManager_(
+                username
+            );
+
+            const receivingManager = getTransferDestinationManager_(
+                grade,
+                className,
+                toStream,
+                academicYear
+            );
+
+            const formerManagerUsername = String(
+                formerManager.username ||
+                formerManager.teacherUsername ||
+                ""
+            ).trim();
+
+            const receivingManagerUsername = String(
+                receivingManager.username ||
+                receivingManager.teacherUsername ||
+                ""
+            ).trim();
+
+            if (
+                !formerManagerUsername ||
+                !receivingManagerUsername
+            ) {
                 throw new Error(
-                    "The existing enrolment has no academic year. Correct it before approving this transfer."
+                    "Both the former and receiving Class Managers must be assigned before administrative approval."
                 );
             }
 
-            const stream = String(enrolmentData[4] || "").trim();
-
-            const usersSheet = getUsersSheet();
-            const oldUserClass = usersSheet
-                .getRange(learner.rowNumber, 6)
-                .getValue();
-
-            let newEnrolmentRow = -1;
-
-            try {
-
-                enrolmentSheet.appendRow([
-                    Utilities.getUuid(),
-                    learner.username,
-                    learner.fullName,
-                    destinationClass,
-                    stream,
-                    academicYear,
-                    "ACTIVE",
-                    session.username,
-                    timestamp
-                ]);
-
-                newEnrolmentRow = enrolmentSheet.getLastRow();
-
-                enrolmentSheet
-                    .getRange(activeEnrolment.rowNumber, 7)
-                    .setValue("TRANSFERRED");
-
-                usersSheet
-                    .getRange(learner.rowNumber, 6)
-                    .setValue(destinationClass);
-
-                sheet.getRange(
-                    existing.rowNumber,
-                    7
-                ).setValue(decision);
-
-                sheet.getRange(
-                    existing.rowNumber,
-                    15,
-                    1,
-                    4
-                ).setValues([[
-                    session.username,
-                    session.role,
-                    timestamp,
-                    decisionNote
-                ]]);
-
-                sheet.getRange(
-                    existing.rowNumber,
-                    20
-                ).setValue(timestamp);
-
-            } catch (writeError) {
-
-                if (newEnrolmentRow > 0) {
-                    enrolmentSheet.deleteRow(newEnrolmentRow);
-                }
-
-                enrolmentSheet
-                    .getRange(activeEnrolment.rowNumber, 7)
-                    .setValue(enrolmentData[6]);
-
-                usersSheet
-                    .getRange(learner.rowNumber, 6)
-                    .setValue(oldUserClass);
-
-                sheet.getRange(
-                    existing.rowNumber,
-                    1,
-                    1,
-                    row.length
-                ).setValues([row]);
-
-                throw writeError;
+            if (
+                formerManagerUsername.toLowerCase() ===
+                receivingManagerUsername.toLowerCase()
+            ) {
+                throw new Error(
+                    "The former and receiving streams must have different Class Managers for independent clearance."
+                );
             }
+
+            if (
+                String(row[10] || "").trim().toLowerCase() !==
+                    formerManagerUsername.toLowerCase() ||
+                String(row[28] || "").trim().toLowerCase() !==
+                    formerManagerUsername.toLowerCase() ||
+                String(row[24] || "").trim().toLowerCase() !==
+                    receivingManagerUsername.toLowerCase()
+            ) {
+                throw new Error(
+                    "The Class Manager allocations have changed since the request was submitted. The request must be reviewed against the current allocations."
+                );
+            }
+
+            row[25] = "PENDING";
+            row[26] = "";
+            row[27] = "";
+            row[29] = "PENDING";
+            row[30] = "";
+            row[31] = "";
+
+            row[6] =
+                "ADMIN_APPROVED_AWAITING_CLASS_MANAGER_CONFIRMATION";
 
         } else {
 
-            sheet.getRange(
-                existing.rowNumber,
-                7
-            ).setValue(decision);
-
-            sheet.getRange(
-                existing.rowNumber,
-                15,
-                1,
-                4
-            ).setValues([[
-                session.username,
-                session.role,
-                timestamp,
-                decisionNote
-            ]]);
-
-            sheet.getRange(
-                existing.rowNumber,
-                20
-            ).setValue(timestamp);
+            row[6] = "ADMIN_REJECTED";
         }
+
+        row[14] = session.username;
+        row[15] = session.role;
+        row[16] = timestamp;
+        row[17] = decisionNote;
+        row[19] = timestamp;
+
+        sheet.getRange(
+            existing.rowNumber,
+            1,
+            1,
+            33
+        ).setValues([row]);
 
         appendTransferHistory_(
             transferId,
             username,
-            decision,
+            decision === "APPROVED"
+                ? "ADMIN_APPROVED"
+                : "ADMIN_REJECTED",
             currentStatus,
-            decision,
-            decisionNote,
+            row[6],
+            decisionNote ||
+                "Administrative approval recorded. Awaiting independent Class Manager decisions.",
             session.username,
             session.role
         );
@@ -4179,7 +4223,8 @@ function approveLearnerTransfer(request) {
         writeAuditLog(
             session.username,
             session.role,
-            "LEARNER_TRANSFER_" + decision + ": " + transferId,
+            "LEARNER_STREAM_TRANSFER_ADMIN_" +
+                decision + ": " + transferId,
             "SUCCESS",
             "",
             ""
@@ -4188,10 +4233,10 @@ function approveLearnerTransfer(request) {
         return {
             success: true,
             transferId: transferId,
-            status: decision,
+            status: row[6],
             message: decision === "APPROVED"
-                ? "Learner transfer approved successfully."
-                : "Learner transfer rejected successfully."
+                ? "Administrative approval recorded. The learner's enrolment remains unchanged until both Class Managers approve."
+                : "Stream transfer request rejected by the administrator."
         };
 
     } catch (error) {
@@ -4658,20 +4703,19 @@ function requestLearnerTransfer(request) {
             throw new Error("Authentication required.");
         }
 
-        const permittedRoles = [
-            ROLES.ICT_ADMIN,
-            ROLES.SCHOOL_ADMIN,
-            ROLES.TEACHER,
-            ROLES.LEARNER,
-            ROLES.PARENT
-        ];
-
-        if (!permittedRoles.includes(session.role)) {
-            throw new Error("You are not authorized to submit this request.");
+        if (
+            ![
+                ROLES.LEARNER,
+                ROLES.PARENT
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "Only a learner or the learner's linked parent may submit a stream transfer request."
+            );
         }
 
         const toStream = validateInstitutionalText_(
-            request.toStream || request.toClass,
+            request.toStream,
             "Destination stream",
             60,
             true
@@ -4692,29 +4736,30 @@ function requestLearnerTransfer(request) {
 
         if (session.role === ROLES.LEARNER) {
 
-            learnerUsername = session.username;
+            learnerUsername = cleanInput(session.username);
 
-        } else if (session.role === ROLES.PARENT) {
+        } else {
 
             const profiles = getUserProfileStorageIndex_();
-            const parent = profiles[
+            const parentProfile = profiles[
                 String(session.username).trim().toLowerCase()
             ];
 
             if (
-                !parent ||
-                parent.role !== ROLES.PARENT ||
-                !parent.linkedLearnerUsername
+                !parentProfile ||
+                parentProfile.role !== ROLES.PARENT ||
+                !parentProfile.linkedLearnerUsername
             ) {
-                throw new Error("Your parent account is not linked to a learner.");
+                throw new Error(
+                    "Your parent account is not linked to a learner."
+                );
             }
 
-            learnerUsername = parent.linkedLearnerUsername;
-            parentUsername = session.username;
+            learnerUsername = cleanInput(
+                parentProfile.linkedLearnerUsername
+            );
 
-        } else {
-
-            learnerUsername = cleanInput(request.username);
+            parentUsername = cleanInput(session.username);
         }
 
         if (!learnerUsername) {
@@ -4724,20 +4769,26 @@ function requestLearnerTransfer(request) {
         const learner = getInstitutionalUser_(learnerUsername);
 
         if (
+            !learner ||
             learner.role !== ROLES.LEARNER ||
             learner.status !== ACCOUNT_STATUS.ACTIVE
         ) {
-            throw new Error("The selected learner account is not active.");
+            throw new Error(
+                "The linked learner account is missing or inactive."
+            );
         }
 
-        const academicLearners = getAcademicLearnerRecords_();
+        const academicRecords = getAcademicLearnerRecords_();
 
-        const academicRecord = academicLearners.find(item =>
-            item.username.toLowerCase() === learner.username.toLowerCase()
+        const academicRecord = academicRecords.find(item =>
+            String(item.username || "").trim().toLowerCase() ===
+            learnerUsername.toLowerCase()
         );
 
         if (!academicRecord) {
-            throw new Error("The learner has no active academic enrolment.");
+            throw new Error(
+                "The learner has no active academic enrolment."
+            );
         }
 
         const grade = cleanInput(academicRecord.grade);
@@ -4747,104 +4798,80 @@ function requestLearnerTransfer(request) {
 
         if (
             !grade ||
-            grade.toLowerCase() === "unspecified" ||
             !className ||
             !fromStream ||
             !academicYear
         ) {
             throw new Error(
-                "The learner's grade, class, stream or academic year is incomplete."
+                "The learner's active enrolment is missing grade, class, stream or academic year information."
             );
         }
 
-        if (fromStream.toLowerCase() === toStream.toLowerCase()) {
+        if (
+            fromStream.toLowerCase() ===
+            toStream.toLowerCase()
+        ) {
             throw new Error(
-                "The destination stream must differ from the current stream."
+                "The destination stream is already the learner's current stream."
             );
         }
 
-        const sourceManager = getTransferClassManager_(learner.username);
+        const formerManager = getTransferClassManager_(
+            learnerUsername
+        );
 
-        const destinationManager = getTransferDestinationManager_(
+        const receivingManager = getTransferDestinationManager_(
             grade,
             className,
             toStream,
             academicYear
         );
 
-        const sourceManagerUsername = String(
-            sourceManager.username ||
-            sourceManager.teacherUsername ||
-            ""
-        ).trim();
-
-        const destinationManagerUsername = String(
-            destinationManager.username ||
-            destinationManager.teacherUsername ||
-            ""
-        ).trim();
-
         if (
-            !sourceManagerUsername ||
-            !destinationManagerUsername
+            String(formerManager.username).trim().toLowerCase() ===
+            String(receivingManager.username).trim().toLowerCase()
         ) {
             throw new Error(
-                "Both the current and destination Class Managers must be assigned before submitting this request."
+                "The same teacher is allocated as Class Manager for both streams. The transfer requires separate receiving and former Class Managers."
             );
         }
-
-        if (
-            sourceManagerUsername.toLowerCase() ===
-            destinationManagerUsername.toLowerCase()
-        ) {
-            throw new Error(
-                "The current and destination streams cannot have the same Class Manager."
-            );
-        }
-
-        if (session.role === ROLES.TEACHER) {
-
-            if (
-                sourceManagerUsername.toLowerCase() !==
-                String(session.username).trim().toLowerCase()
-            ) {
-                throw new Error(
-                    "Only the current stream's assigned Class Manager may submit this request."
-                );
-            }
-        }
-
-        const initialStatus =
-            session.role === ROLES.ICT_ADMIN ||
-            session.role === ROLES.SCHOOL_ADMIN
-                ? "PENDING_ADMIN_APPROVAL"
-                : "SUBMITTED_TO_CLASS_MANAGER";
 
         const sheet = getTransferWorkflowRequestsSheet_();
         const lastRow = sheet.getLastRow();
 
+        const activeStatuses = [
+            "SUBMITTED_TO_CLASS_MANAGER",
+            "FORWARDED_FOR_APPROVAL",
+            "PENDING_ADMIN_APPROVAL",
+            "ADMIN_APPROVED_AWAITING_CLASS_MANAGER_CONFIRMATION",
+            "WAITING_FOR_FORMER_CLASS_MANAGER_CLEARANCE",
+            "WAITING_FOR_RECEIVING_CLASS_MANAGER_APPROVAL"
+        ];
+
         if (lastRow >= 2) {
 
             const existingRows = sheet.getRange(
-                2, 1, lastRow - 1, 33
+                2,
+                1,
+                lastRow - 1,
+                33
             ).getValues();
 
-            const activeStatuses = [
-                "SUBMITTED_TO_CLASS_MANAGER",
-                "FORWARDED_FOR_APPROVAL",
-                "PENDING_ADMIN_APPROVAL",
-                "ADMIN_APPROVED_AWAITING_CLASS_MANAGER_CONFIRMATION",
-                "WAITING_FOR_FORMER_CLASS_MANAGER_CLEARANCE",
-                "WAITING_FOR_RECEIVING_CLASS_MANAGER_APPROVAL"
-            ];
+            const duplicate = existingRows.some(row => {
 
-            const duplicate = existingRows.some(row =>
-                String(row[1] || "").trim().toLowerCase() ===
-                    learner.username.toLowerCase() &&
-                activeStatuses.includes(
-                    String(row[6] || "").trim().toUpperCase()
-                )
-            );
+                const existingUsername = String(
+                    row[1] || ""
+                ).trim().toLowerCase();
+
+                const existingStatus = String(
+                    row[6] || ""
+                ).trim().toUpperCase();
+
+                return (
+                    existingUsername === learnerUsername.toLowerCase() &&
+                    activeStatuses.includes(existingStatus)
+                );
+            });
 
             if (duplicate) {
                 throw new Error(
@@ -4856,50 +4883,53 @@ function requestLearnerTransfer(request) {
         const transferId = Utilities.getUuid();
         const timestamp = new Date();
 
-        sheet.appendRow([
-            transferId,
-            learner.username,
-            learner.fullName,
-            className,
-            className,
-            reason,
-            initialStatus,
-            session.username,
-            session.role,
-            timestamp,
-            sourceManagerUsername,
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            parentUsername,
-            timestamp,
-            "",
-            grade,
-            fromStream,
-            toStream,
-            destinationManagerUsername,
-            "PENDING",
-            "",
-            "",
-            sourceManagerUsername,
-            "PENDING",
-            "",
-            "",
-            ""
-        ]);
+        const row = [
+            transferId,                         // 1 TransferID
+            learnerUsername,                    // 2 Username
+            learner.fullName,                   // 3 FullName
+            className,                          // 4 FromClass
+            className,                          // 5 ToClass (same class)
+            reason,                             // 6 Reason
+            "SUBMITTED_TO_CLASS_MANAGER",       // 7 Status
+            session.username,                   // 8 RequestedBy
+            session.role,                       // 9 RequestedByRole
+            timestamp,                          // 10 RequestedAt
+            formerManager.username,             // 11 ClassManagerUsername
+            "",                                 // 12 ForwardedBy
+            "",                                 // 13 ForwardedByRole
+            "",                                 // 14 ForwardedAt
+            "",                                 // 15 DecisionBy
+            "",                                 // 16 DecisionRole
+            "",                                 // 17 DecisionAt
+            "",                                 // 18 DecisionNote
+            parentUsername,                     // 19 ParentUsername
+            timestamp,                          // 20 LastUpdatedAt
+            "",                                 // 21 ForwardedToRole
+            grade,                              // 22 Grade
+            fromStream,                         // 23 FromStream
+            toStream,                           // 24 ToStream
+            receivingManager.username,          // 25 ReceivingManagerUsername
+            "PENDING",                          // 26 ReceivingManagerDecision
+            "",                                 // 27 ReceivingManagerNote
+            "",                                 // 28 ReceivingManagerDecisionAt
+            formerManager.username,             // 29 FormerManagerUsername
+            "PENDING",                          // 30 FormerManagerDecision
+            "",                                 // 31 FormerManagerNote
+            "",                                 // 32 FormerManagerDecisionAt
+            ""                                  // 33 CompletedAt
+        ];
+
+        sheet.appendRow(row);
 
         appendTransferHistory_(
             transferId,
-            learner.username,
-            "SUBMITTED",
+            learnerUsername,
+            "STREAM_TRANSFER_SUBMITTED",
             "",
-            initialStatus,
-            "Stream transfer: " + fromStream + " to " + toStream +
-                ". " + reason,
+            "SUBMITTED_TO_CLASS_MANAGER",
+            "Current stream: " + fromStream +
+                ". Requested stream: " + toStream +
+                ". Reason: " + reason,
             session.username,
             session.role
         );
@@ -4916,13 +4946,12 @@ function requestLearnerTransfer(request) {
         return {
             success: true,
             transferId: transferId,
-            status: initialStatus,
+            status: "SUBMITTED_TO_CLASS_MANAGER",
             fromStream: fromStream,
             toStream: toStream,
-            grade: grade,
-            classManagerUsername: sourceManagerUsername,
-            receivingManagerUsername: destinationManagerUsername,
-            message: "Stream transfer request submitted successfully."
+            classManagerUsername: formerManager.username,
+            receivingManagerUsername: receivingManager.username,
+            message: "Stream transfer request submitted to the current Class Manager."
         };
 
     } catch (error) {
@@ -5086,79 +5115,195 @@ function approveLearnerTransfer(request) {
             throw new Error("Select APPROVED or REJECTED.");
         }
 
+        if (decision === "REJECTED" && !decisionNote) {
+            throw new Error(
+                "A reason is required when rejecting a transfer request."
+            );
+        }
+
         lock = LockService.getScriptLock();
         lock.waitLock(15000);
 
         const sheet = getTransferWorkflowRequestsSheet_();
-        const existing = getInstitutionalRecordById_(sheet, transferId);
+
+        const existing = getInstitutionalRecordById_(
+            sheet,
+            transferId
+        );
+
         const row = existing.row;
 
         const currentStatus = String(row[6] || "")
             .trim()
             .toUpperCase();
 
-        if (![
-            "FORWARDED_FOR_APPROVAL",
-            "PENDING_ADMIN_APPROVAL"
-        ].includes(currentStatus)) {
-            throw new Error("This request is not awaiting administrative approval.");
-        }
-
         if (
-            currentStatus === "FORWARDED_FOR_APPROVAL" &&
-            row[20] &&
-            String(row[20]).trim().toUpperCase() !== session.role
-        ) {
-            throw new Error("This request was forwarded to another administrator role.");
-        }
-
-        const learner = getInstitutionalUser_(row[1]);
-
-        if (
-            learner.role !== ROLES.LEARNER ||
-            learner.status !== ACCOUNT_STATUS.ACTIVE
-        ) {
-            throw new Error("The learner account is no longer active.");
-        }
-
-        const academicRecord = getAcademicLearnerRecords_().find(item =>
-            item.username.toLowerCase() === learner.username.toLowerCase()
-        );
-
-        if (
-            !academicRecord ||
-            String(academicRecord.grade).toLowerCase() !==
-                String(row[21]).toLowerCase() ||
-            String(academicRecord.className).toLowerCase() !==
-                String(row[3]).toLowerCase() ||
-            String(academicRecord.stream).toLowerCase() !==
-                String(row[22]).toLowerCase()
+            ![
+                "FORWARDED_FOR_APPROVAL",
+                "PENDING_ADMIN_APPROVAL"
+            ].includes(currentStatus)
         ) {
             throw new Error(
-                "The learner's current enrolment has changed. The request must be reviewed again."
+                "This request is not awaiting administrative approval."
             );
+        }
+
+        if (currentStatus === "FORWARDED_FOR_APPROVAL") {
+
+            const forwardedToRole = String(
+                row[20] || ""
+            ).trim().toUpperCase();
+
+            if (
+                forwardedToRole &&
+                forwardedToRole !== session.role
+            ) {
+                throw new Error(
+                    "This request was forwarded to a different administrator role."
+                );
+            }
+        }
+
+        const username = cleanInput(row[1]);
+
+        if (!username) {
+            throw new Error(
+                "The transfer request has no learner username."
+            );
+        }
+
+        let newStatus = decision;
+
+        if (decision === "APPROVED") {
+
+            const learner = getInstitutionalUser_(username);
+
+            if (
+                learner.role !== ROLES.LEARNER ||
+                learner.status !== ACCOUNT_STATUS.ACTIVE
+            ) {
+                throw new Error(
+                    "The associated learner account is not active."
+                );
+            }
+
+            const grade = String(row[21] || "").trim();
+            const fromClass = String(row[3] || "").trim();
+            const fromStream = String(row[22] || "").trim();
+            const toStream = String(row[23] || "").trim();
+
+            const receivingManager = String(
+                row[24] || ""
+            ).trim();
+
+            const formerManager = String(
+                row[28] || ""
+            ).trim();
+
+            if (
+                !grade ||
+                !fromClass ||
+                !fromStream ||
+                !toStream
+            ) {
+                throw new Error(
+                    "The transfer request is missing its grade, class or stream information."
+                );
+            }
+
+            if (
+                fromStream.toLowerCase() ===
+                toStream.toLowerCase()
+            ) {
+                throw new Error(
+                    "The destination stream must differ from the current stream."
+                );
+            }
+
+            if (!receivingManager || !formerManager) {
+                throw new Error(
+                    "Both the receiving and former Class Managers must be assigned before administrative approval."
+                );
+            }
+
+            const enrolmentSheet = getLearnerEnrolmentsSheet_();
+            const enrolmentLastRow = enrolmentSheet.getLastRow();
+
+            if (enrolmentLastRow < 2) {
+                throw new Error(
+                    "No learner enrolment records were found."
+                );
+            }
+
+            const enrolments = enrolmentSheet.getRange(
+                2, 1, enrolmentLastRow - 1, 9
+            ).getValues();
+
+            const activeEnrolments = enrolments.filter(item =>
+                String(item[1] || "").trim().toLowerCase() ===
+                    username.toLowerCase() &&
+                String(item[6] || "").trim().toUpperCase() ===
+                    "ACTIVE"
+            );
+
+            if (activeEnrolments.length !== 1) {
+                throw new Error(
+                    "The learner must have exactly one active enrolment."
+                );
+            }
+
+            const activeEnrolment = activeEnrolments[0];
+
+            if (
+                String(activeEnrolment[3] || "").trim().toLowerCase() !==
+                    fromClass.toLowerCase() ||
+                String(activeEnrolment[4] || "").trim().toLowerCase() !==
+                    fromStream.toLowerCase()
+            ) {
+                throw new Error(
+                    "The learner's active enrolment no longer matches the original class and stream in this request."
+                );
+            }
+
+            if (
+                String(activeEnrolment[5] || "").trim() === ""
+            ) {
+                throw new Error(
+                    "The learner's active enrolment has no academic year."
+                );
+            }
+
+            newStatus =
+                "ADMIN_APPROVED_AWAITING_CLASS_MANAGER_CONFIRMATION";
         }
 
         const timestamp = new Date();
 
-        const newStatus = decision === "APPROVED"
-            ? "ADMIN_APPROVED_AWAITING_CLASS_MANAGER_CONFIRMATION"
-            : "REJECTED";
+        sheet.getRange(
+            existing.rowNumber,
+            7
+        ).setValue(newStatus);
 
-        sheet.getRange(existing.rowNumber, 7).setValue(newStatus);
-
-        sheet.getRange(existing.rowNumber, 15, 1, 4).setValues([[
+        sheet.getRange(
+            existing.rowNumber,
+            15,
+            1,
+            4
+        ).setValues([[
             session.username,
             session.role,
             timestamp,
             decisionNote
         ]]);
 
-        sheet.getRange(existing.rowNumber, 20).setValue(timestamp);
+        sheet.getRange(
+            existing.rowNumber,
+            20
+        ).setValue(timestamp);
 
         appendTransferHistory_(
             transferId,
-            learner.username,
+            username,
             "ADMIN_" + decision,
             currentStatus,
             newStatus,
@@ -5170,7 +5315,7 @@ function approveLearnerTransfer(request) {
         writeAuditLog(
             session.username,
             session.role,
-            "LEARNER_STREAM_TRANSFER_ADMIN_" + decision + ": " + transferId,
+            "LEARNER_TRANSFER_ADMIN_" + decision + ": " + transferId,
             "SUCCESS",
             "",
             ""
@@ -5181,8 +5326,8 @@ function approveLearnerTransfer(request) {
             transferId: transferId,
             status: newStatus,
             message: decision === "APPROVED"
-                ? "Administrative approval recorded. Both Class Manager decisions are still required."
-                : "Transfer request rejected."
+                ? "Administrative approval recorded. The transfer is now awaiting both Class Managers."
+                : "Transfer request rejected by administration."
         };
 
     } catch (error) {
@@ -5212,7 +5357,9 @@ function decideLearnerTransferClassManager(request) {
         const session = getVerifiedSession(request.sessionToken);
 
         if (!session || session.role !== ROLES.TEACHER) {
-            throw new Error("Only an assigned Class Manager may decide this stage.");
+            throw new Error(
+                "Only an assigned Class Manager may decide this stage."
+            );
         }
 
         const transferId = cleanInput(request.transferId);
@@ -5223,7 +5370,7 @@ function decideLearnerTransferClassManager(request) {
             request.note || "",
             "Decision note",
             1500,
-            false
+            decision === "REJECTED"
         );
 
         if (!transferId) {
@@ -5238,12 +5385,29 @@ function decideLearnerTransferClassManager(request) {
             throw new Error("Select APPROVED or REJECTED.");
         }
 
+        if (decision === "REJECTED" && !note) {
+            throw new Error(
+                "A reason is required when rejecting a transfer request."
+            );
+        }
+
         lock = LockService.getScriptLock();
         lock.waitLock(15000);
 
         const sheet = getTransferWorkflowRequestsSheet_();
-        const existing = getInstitutionalRecordById_(sheet, transferId);
-        const row = existing.row;
+
+        const existing = getInstitutionalRecordById_(
+            sheet,
+            transferId
+        );
+
+        const row = existing.row.slice();
+
+        if (row.length < 33) {
+            throw new Error(
+                "The transfer record does not contain the required 33-column schema."
+            );
+        }
 
         const currentStatus = String(row[6] || "")
             .trim()
@@ -5254,174 +5418,363 @@ function decideLearnerTransferClassManager(request) {
             "WAITING_FOR_FORMER_CLASS_MANAGER_CLEARANCE",
             "WAITING_FOR_RECEIVING_CLASS_MANAGER_APPROVAL"
         ].includes(currentStatus)) {
-            throw new Error("This request is not awaiting a Class Manager decision.");
+            throw new Error(
+                "This request is not awaiting a Class Manager decision."
+            );
         }
+
+        const username = cleanInput(row[1]);
+        const className = cleanInput(row[3]);
+        const grade = cleanInput(row[21]);
+        const fromStream = cleanInput(row[22]);
+        const toStream = cleanInput(row[23]);
+
+        if (
+            !username ||
+            !className ||
+            !grade ||
+            !fromStream ||
+            !toStream
+        ) {
+            throw new Error(
+                "The transfer record is missing learner, grade, class or stream information."
+            );
+        }
+
+        if (
+            fromStream.toLowerCase() ===
+            toStream.toLowerCase()
+        ) {
+            throw new Error(
+                "The destination stream matches the current stream."
+            );
+        }
+
+        const academicRecords = getAcademicLearnerRecords_();
+
+        const academicRecord = academicRecords.find(item =>
+            String(item.username || "").trim().toLowerCase() ===
+            username.toLowerCase()
+        );
+
+        if (!academicRecord) {
+            throw new Error(
+                "The learner no longer has an active academic enrolment."
+            );
+        }
+
+        if (
+            String(academicRecord.className || "").trim().toLowerCase() !==
+                className.toLowerCase() ||
+            String(academicRecord.stream || "").trim().toLowerCase() !==
+                fromStream.toLowerCase() ||
+            String(academicRecord.grade || "").trim().toLowerCase() !==
+                grade.toLowerCase()
+        ) {
+            throw new Error(
+                "The learner's active grade, class or stream has changed. This transfer cannot proceed."
+            );
+        }
+
+        const academicYear = String(
+            academicRecord.academicYear || ""
+        ).trim();
+
+        if (!academicYear) {
+            throw new Error(
+                "The learner's active enrolment has no academic year."
+            );
+        }
+
+        const formerManager = getTransferClassManager_(
+            username
+        );
+
+        const receivingManager = getTransferDestinationManager_(
+            grade,
+            className,
+            toStream,
+            academicYear
+        );
+
+        const formerManagerUsername = String(
+            formerManager.username || ""
+        ).trim();
+
+        const receivingManagerUsername = String(
+            receivingManager.username || ""
+        ).trim();
+
+        if (
+            !formerManagerUsername ||
+            !receivingManagerUsername
+        ) {
+            throw new Error(
+                "Both streams must have an assigned Class Manager."
+            );
+        }
+
+        if (
+            formerManagerUsername.toLowerCase() ===
+            receivingManagerUsername.toLowerCase()
+        ) {
+            throw new Error(
+                "The former and receiving streams must have different Class Managers."
+            );
+        }
+
+        if (
+            String(row[10] || "").trim().toLowerCase() !==
+                formerManagerUsername.toLowerCase() ||
+            String(row[28] || "").trim().toLowerCase() !==
+                formerManagerUsername.toLowerCase() ||
+            String(row[24] || "").trim().toLowerCase() !==
+                receivingManagerUsername.toLowerCase()
+        ) {
+            throw new Error(
+                "The Class Manager allocations have changed since administrative approval. The request must be reviewed again."
+            );
+        }
+
+        const actingUsername = String(
+            session.username || ""
+        ).trim().toLowerCase();
 
         const expectedManager = stage === "RECEIVING"
-            ? String(row[24] || "").trim()
-            : String(row[28] || "").trim();
+            ? receivingManagerUsername
+            : formerManagerUsername;
 
-        if (
-            !expectedManager ||
-            expectedManager.toLowerCase() !==
-                String(session.username).trim().toLowerCase()
-        ) {
-            throw new Error("You are not assigned to this transfer decision.");
+        if (actingUsername !== expectedManager.toLowerCase()) {
+            throw new Error(
+                "You are not the currently assigned Class Manager for this decision stage."
+            );
         }
 
-        const decisionColumn = stage === "RECEIVING" ? 26 : 30;
-        const noteColumn = stage === "RECEIVING" ? 27 : 31;
-        const dateColumn = stage === "RECEIVING" ? 28 : 32;
+        const decisionIndex = stage === "RECEIVING" ? 25 : 29;
+        const noteIndex = stage === "RECEIVING" ? 26 : 30;
+        const dateIndex = stage === "RECEIVING" ? 27 : 31;
 
         if (
-            String(row[decisionColumn - 1] || "").toUpperCase() !==
+            String(row[decisionIndex] || "").trim().toUpperCase() !==
             "PENDING"
         ) {
-            throw new Error("You have already submitted a decision for this stage.");
+            throw new Error(
+                "A decision has already been recorded for this Class Manager stage."
+            );
         }
 
         const timestamp = new Date();
 
-        sheet.getRange(existing.rowNumber, decisionColumn).setValue(decision);
-        sheet.getRange(existing.rowNumber, noteColumn).setValue(note);
-        sheet.getRange(existing.rowNumber, dateColumn).setValue(timestamp);
+        const receivingDecision = stage === "RECEIVING"
+            ? decision
+            : String(row[25] || "").trim().toUpperCase();
+
+        const formerDecision = stage === "FORMER"
+            ? decision
+            : String(row[29] || "").trim().toUpperCase();
 
         let newStatus = currentStatus;
 
         if (decision === "REJECTED") {
 
-            newStatus = "TEACHER_REJECTED";
+            newStatus = "CLASS_MANAGER_REJECTED";
 
-        } else {
+        } else if (
+            receivingDecision === "APPROVED" &&
+            formerDecision === "APPROVED"
+        ) {
 
-            const receivingDecision = stage === "RECEIVING"
-                ? decision
-                : String(row[25] || "").toUpperCase();
+            const enrolmentSheet = getLearnerEnrolmentsSheet_();
+            const lastRow = enrolmentSheet.getLastRow();
 
-            const formerDecision = stage === "FORMER"
-                ? decision
-                : String(row[29] || "").toUpperCase();
+            if (lastRow < 2) {
+                throw new Error(
+                    "No learner enrolment records were found."
+                );
+            }
 
-            if (
-                receivingDecision === "APPROVED" &&
-                formerDecision === "APPROVED"
-            ) {
+            const enrolments = enrolmentSheet.getRange(
+                2,
+                1,
+                lastRow - 1,
+                9
+            ).getValues();
 
-                const learner = getInstitutionalUser_(row[1]);
+            const activeEnrolments = [];
 
-                const enrolmentSheet = getLearnerEnrolmentsSheet_();
-                const lastRow = enrolmentSheet.getLastRow();
-
-                if (lastRow < 2) {
-                    throw new Error("No learner enrolment records were found.");
-                }
-
-                const enrolments = enrolmentSheet.getRange(
-                    2, 1, lastRow - 1, 9
-                ).getValues();
-
-                const active = [];
-
-                enrolments.forEach((item, index) => {
-
-                    if (
-                        String(item[1] || "").trim().toLowerCase() ===
-                            learner.username.toLowerCase() &&
-                        String(item[6] || "").trim().toUpperCase() ===
-                            "ACTIVE"
-                    ) {
-                        active.push({
-                            rowNumber: index + 2,
-                            data: item
-                        });
-                    }
-                });
-
-                if (active.length !== 1) {
-                    throw new Error(
-                        "The learner must have exactly one active enrolment before completion."
-                    );
-                }
-
-                const oldEnrolment = active[0];
-                const oldData = oldEnrolment.data;
+            enrolments.forEach((item, index) => {
 
                 if (
-                    String(oldData[3] || "").trim().toLowerCase() !==
-                        String(row[3] || "").trim().toLowerCase() ||
-                    String(oldData[4] || "").trim().toLowerCase() !==
-                        String(row[22] || "").trim().toLowerCase() ||
-                    String(oldData[5] || "").trim() !==
-                        String(academicYearFromTransfer_(row, oldData))
+                    String(item[1] || "").trim().toLowerCase() ===
+                        username.toLowerCase() &&
+                    String(item[6] || "").trim().toUpperCase() ===
+                        "ACTIVE"
                 ) {
-                    throw new Error(
-                        "The learner's active enrolment no longer matches this transfer request."
-                    );
+                    activeEnrolments.push({
+                        rowNumber: index + 2,
+                        data: item
+                    });
+                }
+            });
+
+            if (activeEnrolments.length !== 1) {
+                throw new Error(
+                    "The learner must have exactly one active enrolment before transfer completion."
+                );
+            }
+
+            const oldEnrolment = activeEnrolments[0];
+            const oldData = oldEnrolment.data;
+
+            if (
+                String(oldData[3] || "").trim().toLowerCase() !==
+                    className.toLowerCase() ||
+                String(oldData[4] || "").trim().toLowerCase() !==
+                    fromStream.toLowerCase() ||
+                String(oldData[5] || "").trim() !== academicYear
+            ) {
+                throw new Error(
+                    "The learner's active enrolment no longer matches the approved transfer request."
+                );
+            }
+
+            const learner = getInstitutionalUser_(username);
+
+            if (
+                !learner ||
+                learner.role !== ROLES.LEARNER ||
+                learner.status !== ACCOUNT_STATUS.ACTIVE
+            ) {
+                throw new Error(
+                    "The learner account is missing or inactive."
+                );
+            }
+
+            const completedRow = row.slice();
+
+            completedRow[decisionIndex] = decision;
+            completedRow[noteIndex] = note;
+            completedRow[dateIndex] = timestamp;
+            completedRow[6] = "TRANSFER_COMPLETED";
+            completedRow[19] = timestamp;
+            completedRow[32] = timestamp;
+
+            let newEnrolmentRow = -1;
+            let oldEnrolmentUpdated = false;
+            let transferRowUpdated = false;
+
+            try {
+
+                enrolmentSheet.appendRow([
+                    Utilities.getUuid(),
+                    username,
+                    String(oldData[2] || learner.fullName || ""),
+                    className,
+                    toStream,
+                    academicYear,
+                    "ACTIVE",
+                    session.username,
+                    timestamp
+                ]);
+
+                newEnrolmentRow = enrolmentSheet.getLastRow();
+
+                enrolmentSheet.getRange(
+                    oldEnrolment.rowNumber,
+                    7
+                ).setValue("TRANSFERRED");
+
+                oldEnrolmentUpdated = true;
+
+                sheet.getRange(
+                    existing.rowNumber,
+                    1,
+                    1,
+                    33
+                ).setValues([completedRow]);
+
+                transferRowUpdated = true;
+
+                appendTransferHistory_(
+                    transferId,
+                    username,
+                    "CLASS_MANAGER_" + stage + "_APPROVED",
+                    currentStatus,
+                    "TRANSFER_COMPLETED",
+                    note || "Both Class Managers approved. Learner enrolment moved to destination stream.",
+                    session.username,
+                    session.role
+                );
+
+            } catch (writeError) {
+
+                if (transferRowUpdated) {
+                    sheet.getRange(
+                        existing.rowNumber,
+                        1,
+                        1,
+                        33
+                    ).setValues([row]);
                 }
 
-                let newEnrolmentRow = -1;
-
-                try {
-
-                    enrolmentSheet.appendRow([
-                        Utilities.getUuid(),
-                        learner.username,
-                        learner.fullName,
-                        String(row[3] || ""),
-                        String(row[23] || ""),
-                        String(oldData[5] || ""),
-                        "ACTIVE",
-                        session.username,
-                        timestamp
-                    ]);
-
-                    newEnrolmentRow = enrolmentSheet.getLastRow();
-
-                    enrolmentSheet.getRange(
-                        oldEnrolment.rowNumber,
-                        7
-                    ).setValue("TRANSFERRED");
-
-                    newStatus = "TRANSFER_COMPLETED";
-
-                    sheet.getRange(existing.rowNumber, 7).setValue(newStatus);
-                    sheet.getRange(existing.rowNumber, 33).setValue(timestamp);
-                    sheet.getRange(existing.rowNumber, 20).setValue(timestamp);
-
-                } catch (writeError) {
-
-                    if (newEnrolmentRow > 0) {
-                        enrolmentSheet.deleteRow(newEnrolmentRow);
-                    }
-
+                if (oldEnrolmentUpdated) {
                     enrolmentSheet.getRange(
                         oldEnrolment.rowNumber,
                         7
                     ).setValue(oldData[6]);
-
-                    throw writeError;
                 }
 
-            } else if (stage === "RECEIVING") {
+                if (newEnrolmentRow > 0) {
+                    enrolmentSheet.deleteRow(newEnrolmentRow);
+                }
 
-                newStatus = "WAITING_FOR_FORMER_CLASS_MANAGER_CLEARANCE";
-
-            } else {
-
-                newStatus = "WAITING_FOR_RECEIVING_CLASS_MANAGER_APPROVAL";
+                throw writeError;
             }
+
+            writeAuditLog(
+                session.username,
+                session.role,
+                "LEARNER_STREAM_TRANSFER_COMPLETED: " + transferId,
+                "SUCCESS",
+                "",
+                ""
+            );
+
+            return {
+                success: true,
+                transferId: transferId,
+                status: "TRANSFER_COMPLETED",
+                message: "Both Class Managers approved. The learner's active enrolment is now in the destination stream."
+            };
         }
 
-        sheet.getRange(existing.rowNumber, 7).setValue(newStatus);
-        sheet.getRange(existing.rowNumber, 20).setValue(timestamp);
+        if (decision !== "REJECTED") {
+
+            newStatus = stage === "RECEIVING"
+                ? "WAITING_FOR_FORMER_CLASS_MANAGER_CLEARANCE"
+                : "WAITING_FOR_RECEIVING_CLASS_MANAGER_APPROVAL";
+        }
+
+        row[decisionIndex] = decision;
+        row[noteIndex] = note;
+        row[dateIndex] = timestamp;
+        row[6] = newStatus;
+        row[19] = timestamp;
+
+        sheet.getRange(
+            existing.rowNumber,
+            1,
+            1,
+            33
+        ).setValues([row]);
 
         appendTransferHistory_(
             transferId,
-            row[1],
+            username,
             "CLASS_MANAGER_" + stage + "_" + decision,
             currentStatus,
             newStatus,
-            note,
+            note || "Class Manager approved this stage.",
             session.username,
             session.role
         );
@@ -5429,8 +5782,8 @@ function decideLearnerTransferClassManager(request) {
         writeAuditLog(
             session.username,
             session.role,
-            "LEARNER_TRANSFER_CLASS_MANAGER_" + stage + "_" +
-                decision + ": " + transferId,
+            "LEARNER_STREAM_TRANSFER_CLASS_MANAGER_" +
+                stage + "_" + decision + ": " + transferId,
             "SUCCESS",
             "",
             ""
@@ -5440,11 +5793,9 @@ function decideLearnerTransferClassManager(request) {
             success: true,
             transferId: transferId,
             status: newStatus,
-            message: newStatus === "TRANSFER_COMPLETED"
-                ? "Both Class Managers approved. The learner has been transferred to the destination stream."
-                : decision === "REJECTED"
-                    ? "The transfer was rejected at the Class Manager stage."
-                    : "Your decision has been recorded."
+            message: decision === "REJECTED"
+                ? "The transfer was rejected at the Class Manager stage."
+                : "Your Class Manager decision has been recorded."
         };
 
     } catch (error) {
@@ -5460,11 +5811,6 @@ function decideLearnerTransferClassManager(request) {
             lock.releaseLock();
         }
     }
-}
-
-
-function academicYearFromTransfer_(row, enrolment) {
-    return String(enrolment[5] || "").trim();
 }
 
 
