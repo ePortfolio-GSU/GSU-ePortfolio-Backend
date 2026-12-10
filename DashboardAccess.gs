@@ -53,6 +53,7 @@ const DASHBOARD_DEFAULT_ROLE_MODULES_ = {
 
     TEACHER: [
         "academic_operations",
+        "institutional_management",
         "digital_learning_centre",
         "academic_intelligence",
         "portfolio_project_studio",
@@ -65,6 +66,7 @@ const DASHBOARD_DEFAULT_ROLE_MODULES_ = {
 
     LEARNER: [
         "academic_operations",
+        "institutional_management",
         "digital_learning_centre",
         "academic_intelligence",
         "portfolio_project_studio",
@@ -75,9 +77,9 @@ const DASHBOARD_DEFAULT_ROLE_MODULES_ = {
 
     PARENT: [
         "academic_operations",
+        "institutional_management",
         "academic_intelligence",
         "portfolio_project_studio",
-        "institutional_management",
         "communications_centre"
     ]
 };
