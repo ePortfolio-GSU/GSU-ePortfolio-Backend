@@ -2123,19 +2123,56 @@ const INSTITUTIONAL_CONFIG_ = {
     ],
 
     PROFILE_FIELDS: [
-        "institutionName",
-        "motto",
-        "vision",
-        "mission",
-        "address",
-        "phone",
-        "email",
-        "website",
-        "logoUrl",
-        "registrationNumber",
-        "principalName",
-        "establishedYear"
-    ],
+    "institutionName",
+    "schoolAbbreviation",
+    "logoUrl",
+    "motto",
+    "vision",
+    "mission",
+    "coreValues",
+    "schoolType",
+    "schoolCategory",
+    "genderComposition",
+    "establishedYear",
+    "ministryEducationCode",
+    "knecCentreCode",
+    "nemisId",
+    "registrationNumber",
+    "registrationStatus",
+    "county",
+    "subCounty",
+    "ward",
+    "address",
+    "postalAddress",
+    "gpsLocation",
+    "phone",
+    "email",
+    "website",
+    "socialMedia",
+    "principalName",
+    "deputyPrincipalName",
+    "seniorTeachers",
+    "headsOfDepartments",
+    "administrativeOfficers",
+    "bomLeadership",
+    "curriculumOffered",
+    "educationLevels",
+    "grades",
+    "classes",
+    "streams",
+    "learningAreas",
+    "subjects",
+    "academicYears",
+    "terms",
+    "seniorSchoolPathways",
+    "schoolColours",
+    "emblemUrl",
+    "letterheadUrl",
+    "stampUrl",
+    "registrationCertificatesUrl",
+    "institutionalPoliciesUrl",
+    "officialPhotographsUrl"
+],
 
     ADMISSION_STATUSES: [
         "SUBMITTED",
@@ -2241,26 +2278,92 @@ function getInstitutionalRecordsSheet_() {
 
 
 function getAdmissionApplicationsSheet_() {
-    return getInstitutionalSheet_(
+
+    const legacyHeaders = [
+        "ApplicationID",
+        "ApplicantName",
+        "DateOfBirth",
+        "Gender",
+        "ApplyingForClass",
+        "GuardianName",
+        "GuardianPhone",
+        "GuardianEmail",
+        "PreviousSchool",
+        "Notes",
+        "Status",
+        "SubmittedBy",
+        "SubmittedAt",
+        "ReviewedBy",
+        "ReviewedAt"
+    ];
+
+    const additionalHeaders = [
+        "Nationality",
+        "Religion",
+        "HealthCondition",
+        "BloodGroup",
+        "GuardianRelationship",
+        "GuardianWhatsApp",
+        "GuardianOccupation",
+        "GuardianAddress",
+        "AdditionalContact",
+        "PreferredSection",
+        "AcademicYear",
+        "Term",
+        "Session",
+        "StudentPhotoFileID",
+        "StudentPhotoURL",
+        "DocumentsJSON",
+        "ApplicationStage",
+        "ApplicationType",
+        "AssignedTo",
+        "ApplicationFee",
+        "PaymentMethod",
+        "TransactionID",
+        "PaymentDate",
+        "PaymentStatus",
+        "InterviewDate",
+        "InterviewTime",
+        "DecisionHistoryJSON",
+        "InternalNotesJSON",
+        "LearnerUsername",
+        "EnrolmentID",
+        "AdmittedAt",
+        "CancelledAt",
+        "LastUpdatedAt"
+    ];
+
+    // Validate and preserve the original database structure.
+    const sheet = getInstitutionalSheet_(
         INSTITUTIONAL_CONFIG_.ADMISSIONS_SHEET,
-        [
-            "ApplicationID",
-            "ApplicantName",
-            "DateOfBirth",
-            "Gender",
-            "ApplyingForClass",
-            "GuardianName",
-            "GuardianPhone",
-            "GuardianEmail",
-            "PreviousSchool",
-            "Notes",
-            "Status",
-            "SubmittedBy",
-            "SubmittedAt",
-            "ReviewedBy",
-            "ReviewedAt"
-        ]
+        legacyHeaders
     );
+
+    // Add new fields without disturbing existing records.
+    const startColumn = legacyHeaders.length + 1;
+
+    additionalHeaders.forEach((header, index) => {
+
+        const column = startColumn + index;
+        const existingHeader = String(
+            sheet.getRange(1, column).getValue() || ""
+        ).trim();
+
+        if (existingHeader && existingHeader !== header) {
+            throw new Error(
+                "Admissions database schema mismatch at column " +
+                column +
+                ". Expected: " +
+                header
+            );
+        }
+
+        if (!existingHeader) {
+            sheet.getRange(1, column).setValue(header);
+        }
+    });
+
+    return sheet;
 }
 
 
@@ -2482,24 +2585,46 @@ function saveInstitutionProfile(request) {
             typeof submitted !== "object" ||
             Array.isArray(submitted)
         ) {
-            throw new Error("Invalid institution profile.");
+            throw new Error("Invalid school profile.");
         }
 
         const prepared = {};
+
+        const longTextFields = [
+            "vision",
+            "mission",
+            "coreValues",
+            "socialMedia",
+            "seniorTeachers",
+            "headsOfDepartments",
+            "administrativeOfficers",
+            "bomLeadership",
+            "seniorSchoolPathways"
+        ];
+
+        const urlFields = [
+            "logoUrl",
+            "emblemUrl",
+            "letterheadUrl",
+            "stampUrl",
+            "registrationCertificatesUrl",
+            "institutionalPoliciesUrl",
+            "officialPhotographsUrl"
+        ];
 
         Object.keys(submitted).forEach(key => {
 
             if (!INSTITUTIONAL_CONFIG_.PROFILE_FIELDS.includes(key)) {
                 throw new Error(
-                    "Unsupported institution profile field: " + key
+                    "Unsupported school profile field: " + key
                 );
             }
 
             prepared[key] = validateInstitutionalText_(
                 submitted[key],
                 key,
-                key === "mission" || key === "vision" ? 3000 : 500,
-                false
+                longTextFields.includes(key) ? 3000 : 500,
+                key === "institutionName"
             );
         });
 
@@ -2507,22 +2632,27 @@ function saveInstitutionProfile(request) {
             prepared.email &&
             !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prepared.email)
         ) {
-            throw new Error("Enter a valid institutional email address.");
+            throw new Error("Enter a valid official school email address.");
         }
 
         if (
             prepared.website &&
             !/^https?:\/\/[^\s]+$/i.test(prepared.website)
         ) {
-            throw new Error("Enter a valid institutional website URL.");
+            throw new Error("Enter a valid school website URL.");
         }
 
-        if (
-            prepared.logoUrl &&
-            !/^https?:\/\/[^\s]+$/i.test(prepared.logoUrl)
-        ) {
-            throw new Error("Enter a valid logo URL.");
-        }
+        urlFields.forEach(key => {
+
+            if (
+                prepared[key] &&
+                !/^https?:\/\/[^\s]+$/i.test(prepared[key])
+            ) {
+                throw new Error(
+                    "Enter a valid URL for " + key + "."
+                );
+            }
+        });
 
         if (
             prepared.establishedYear &&
@@ -2543,7 +2673,9 @@ function saveInstitutionProfile(request) {
             sheet.getRange(
                 2, 1, lastRow - 1, 4
             ).getValues().forEach((row, index) => {
+
                 existing[String(row[0])] = index + 2;
+
             });
         }
 
@@ -2570,13 +2702,15 @@ function saveInstitutionProfile(request) {
                     session.username,
                     timestamp
                 ]);
+
             }
+
         });
 
         writeAuditLog(
             session.username,
             session.role,
-            "INSTITUTION_PROFILE_UPDATED",
+            "SCHOOL_PROFILE_UPDATED",
             "SUCCESS",
             "",
             ""
@@ -2584,7 +2718,7 @@ function saveInstitutionProfile(request) {
 
         return {
             success: true,
-            message: "Institution profile saved successfully."
+            message: "School profile saved successfully."
         };
 
     } catch (error) {
@@ -2599,6 +2733,7 @@ function saveInstitutionProfile(request) {
         if (lock && lock.hasLock()) {
             lock.releaseLock();
         }
+
     }
 }
 
@@ -2924,6 +3059,786 @@ function updateInstitutionalRecordStatus(request) {
     }
 }
 
+/************************************************
+ * ADMISSION APPLICATION — SAVE STUDENT DRAFT
+ ************************************************/
+
+function saveAdmissionApplicationDraft(request) {
+
+    let lock = null;
+
+    try {
+
+        request = request || {};
+
+        const session = getVerifiedSession(request.sessionToken);
+
+        if (!session) {
+            throw new Error("Authentication required.");
+        }
+
+        if (
+            ![
+                ROLES.PARENT,
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error("You are not authorized to save admission drafts.");
+        }
+
+        const applicantName = validateInstitutionalText_(
+            request.applicantName,
+            "Student full name",
+            120,
+            true
+        );
+
+        const dateOfBirth = cleanInput(request.dateOfBirth);
+        const parsedDate = new Date(dateOfBirth + "T00:00:00");
+
+        if (
+            !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth) ||
+            isNaN(parsedDate.getTime()) ||
+            parsedDate.toISOString().slice(0, 10) !== dateOfBirth ||
+            parsedDate.getTime() >= new Date().getTime()
+        ) {
+            throw new Error("Enter a valid date of birth in the past.");
+        }
+
+        const gender = cleanInput(request.gender).toUpperCase();
+
+        if (!["MALE", "FEMALE", "OTHER"].includes(gender)) {
+            throw new Error("Select a valid student gender.");
+        }
+
+        const applyingForClass = validateInstitutionalText_(
+            request.applyingForClass,
+            "Class applying for",
+            60,
+            true
+        );
+
+        const previousSchool = validateInstitutionalText_(
+            request.previousSchool,
+            "Previous school",
+            150,
+            false
+        );
+
+        const nationality = validateInstitutionalText_(
+            request.nationality,
+            "Nationality",
+            80,
+            false
+        );
+
+        const religion = validateInstitutionalText_(
+            request.religion,
+            "Religion",
+            80,
+            false
+        );
+
+        const healthCondition = validateInstitutionalText_(
+            request.healthCondition,
+            "Health information",
+            1000,
+            false
+        );
+
+        const bloodGroup = validateInstitutionalText_(
+            request.bloodGroup,
+            "Blood group",
+            10,
+            false
+        );
+
+        if (
+            bloodGroup &&
+            !/^(A|B|AB|O)[+-]$/i.test(bloodGroup)
+        ) {
+            throw new Error("Select a valid blood group.");
+        }
+
+        const applicationId = cleanInput(request.applicationId);
+
+        lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        const sheet = getAdmissionApplicationsSheet_();
+        const headers = sheet.getRange(
+            1, 1, 1, sheet.getLastColumn()
+        ).getValues()[0].map(value => String(value).trim());
+
+        const column = {};
+
+        headers.forEach((header, index) => {
+            column[header] = index + 1;
+        });
+
+        const requiredHeaders = [
+            "ApplicationID",
+            "ApplicantName",
+            "DateOfBirth",
+            "Gender",
+            "ApplyingForClass",
+            "PreviousSchool",
+            "Status",
+            "SubmittedBy",
+            "SubmittedAt",
+            "Nationality",
+            "Religion",
+            "HealthCondition",
+            "BloodGroup",
+            "ApplicationStage",
+            "LastUpdatedAt"
+        ];
+
+        requiredHeaders.forEach(header => {
+            if (!column[header]) {
+                throw new Error(
+                    "Admissions database is missing the " +
+                    header + " column."
+                );
+            }
+        });
+
+        let targetRow = 0;
+
+        if (applicationId) {
+
+            const lastRow = sheet.getLastRow();
+
+            if (lastRow < 2) {
+                throw new Error("The application draft was not found.");
+            }
+
+            const ids = sheet.getRange(
+                2, column.ApplicationID,
+                lastRow - 1, 1
+            ).getValues();
+
+            for (let i = 0; i < ids.length; i++) {
+
+                if (String(ids[i][0]).trim() === applicationId) {
+                    targetRow = i + 2;
+                    break;
+                }
+            }
+
+            if (!targetRow) {
+                throw new Error("The application draft was not found.");
+            }
+
+            const owner = String(
+                sheet.getRange(targetRow, column.SubmittedBy).getValue()
+            ).trim().toLowerCase();
+
+            const currentStatus = String(
+                sheet.getRange(targetRow, column.Status).getValue()
+            ).trim().toUpperCase();
+
+            if (
+                owner !== session.username.toLowerCase() &&
+                ![
+                    ROLES.ICT_ADMIN,
+                    ROLES.SCHOOL_ADMIN
+                ].includes(session.role)
+            ) {
+                throw new Error("You cannot modify this application.");
+            }
+
+            if (currentStatus !== "DRAFT") {
+                throw new Error("Only draft applications can be edited.");
+            }
+
+        } else {
+
+            const lastRow = sheet.getLastRow();
+
+            if (lastRow >= 2) {
+
+                const existing = sheet.getRange(
+                    2, 1, lastRow - 1, column.Status
+                ).getValues();
+
+                const duplicate = existing.some(row =>
+                    String(row[1] || "").trim().toLowerCase() ===
+                        applicantName.toLowerCase() &&
+                    String(row[2] || "").trim() === dateOfBirth &&
+                    String(row[10] || "").trim().toUpperCase() !==
+                        "REJECTED" &&
+                    String(row[10] || "").trim().toUpperCase() !==
+                        "CANCELLED"
+                );
+
+                if (duplicate) {
+                    throw new Error(
+                        "A matching admission application already exists."
+                    );
+                }
+            }
+
+            targetRow = sheet.getLastRow() + 1;
+
+            sheet.getRange(targetRow, column.ApplicationID)
+                .setValue(Utilities.getUuid());
+
+            sheet.getRange(targetRow, column.SubmittedBy)
+                .setValue(session.username);
+
+            sheet.getRange(targetRow, column.SubmittedAt)
+                .setValue(new Date());
+        }
+
+        const timestamp = new Date();
+
+        const values = {
+            ApplicantName: applicantName,
+            DateOfBirth: dateOfBirth,
+            Gender: gender,
+            ApplyingForClass: applyingForClass,
+            PreviousSchool: previousSchool,
+            Nationality: nationality,
+            Religion: religion,
+            HealthCondition: healthCondition,
+            BloodGroup: bloodGroup,
+            Status: "DRAFT",
+            ApplicationStage: "STUDENT_INFORMATION",
+            LastUpdatedAt: timestamp
+        };
+
+        Object.keys(values).forEach(header => {
+            sheet.getRange(targetRow, column[header])
+                .setValue(values[header]);
+        });
+
+        const savedApplicationId = String(
+            sheet.getRange(targetRow, column.ApplicationID).getValue()
+        );
+
+        writeAuditLog(
+            session.username,
+            session.role,
+            "ADMISSION_STUDENT_DRAFT_SAVED: " + savedApplicationId,
+            "SUCCESS",
+            "",
+            ""
+        );
+
+        return {
+            success: true,
+            applicationId: savedApplicationId,
+            status: "DRAFT",
+            stage: "STUDENT_INFORMATION",
+            message: "Student information saved successfully."
+        };
+
+    } catch (error) {
+
+        return {
+            success: false,
+            message: error.message
+        };
+
+    } finally {
+
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
+    }
+}
+
+/************************************************
+ * ADMISSION APPLICATION — SAVE GUARDIAN DRAFT
+ ************************************************/
+
+function saveAdmissionGuardianDraft(request) {
+
+    let lock = null;
+
+    try {
+
+        request = request || {};
+
+        const session = getVerifiedSession(request.sessionToken);
+
+        if (!session) {
+            throw new Error("Authentication required.");
+        }
+
+        if (
+            ![
+                ROLES.PARENT,
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "You are not authorized to update guardian information."
+            );
+        }
+
+        const applicationId = cleanInput(request.applicationId);
+
+        if (!applicationId) {
+            throw new Error("Application ID is required.");
+        }
+
+        const guardianName = validateInstitutionalText_(
+            request.guardianName,
+            "Parent/guardian full name",
+            120,
+            true
+        );
+
+        const guardianRelationship = validateInstitutionalText_(
+            request.guardianRelationship,
+            "Relationship to learner",
+            60,
+            true
+        );
+
+        const guardianPhone = cleanInput(request.guardianPhone)
+            .replace(/[\s()-]/g, "");
+
+        if (!/^\+?\d{8,15}$/.test(guardianPhone)) {
+            throw new Error("Enter a valid guardian phone number.");
+        }
+
+        const guardianWhatsApp = cleanInput(
+            request.guardianWhatsApp
+        ).replace(/[\s()-]/g, "");
+
+        if (
+            guardianWhatsApp &&
+            !/^\+?\d{8,15}$/.test(guardianWhatsApp)
+        ) {
+            throw new Error("Enter a valid WhatsApp number.");
+        }
+
+        const guardianEmail = cleanInput(request.guardianEmail);
+
+        if (
+            guardianEmail &&
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guardianEmail)
+        ) {
+            throw new Error("Enter a valid guardian email address.");
+        }
+
+        const guardianOccupation = validateInstitutionalText_(
+            request.guardianOccupation,
+            "Guardian occupation",
+            120,
+            false
+        );
+
+        const guardianAddress = validateInstitutionalText_(
+            request.guardianAddress,
+            "Guardian physical address",
+            300,
+            false
+        );
+
+        const additionalContact = cleanInput(
+            request.additionalContact
+        ).replace(/[\s()-]/g, "");
+
+        if (
+            additionalContact &&
+            !/^\+?\d{8,15}$/.test(additionalContact)
+        ) {
+            throw new Error("Enter a valid additional contact number.");
+        }
+
+        lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        const sheet = getAdmissionApplicationsSheet_();
+
+        const headers = sheet.getRange(
+            1,
+            1,
+            1,
+            sheet.getLastColumn()
+        ).getValues()[0].map(value => String(value).trim());
+
+        const column = {};
+
+        headers.forEach((header, index) => {
+            column[header] = index + 1;
+        });
+
+        const requiredHeaders = [
+            "ApplicationID",
+            "Status",
+            "SubmittedBy",
+            "GuardianName",
+            "GuardianPhone",
+            "GuardianEmail",
+            "GuardianRelationship",
+            "GuardianWhatsApp",
+            "GuardianOccupation",
+            "GuardianAddress",
+            "AdditionalContact",
+            "ApplicationStage",
+            "LastUpdatedAt"
+        ];
+
+        requiredHeaders.forEach(header => {
+            if (!column[header]) {
+                throw new Error(
+                    "Admissions database is missing the " +
+                    header + " column."
+                );
+            }
+        });
+
+        const lastRow = sheet.getLastRow();
+
+        if (lastRow < 2) {
+            throw new Error("Application draft not found.");
+        }
+
+        const applicationIds = sheet.getRange(
+            2,
+            column.ApplicationID,
+            lastRow - 1,
+            1
+        ).getValues();
+
+        let targetRow = 0;
+
+        for (let i = 0; i < applicationIds.length; i++) {
+
+            if (
+                String(applicationIds[i][0]).trim() === applicationId
+            ) {
+                targetRow = i + 2;
+                break;
+            }
+        }
+
+        if (!targetRow) {
+            throw new Error("Application draft not found.");
+        }
+
+        const owner = String(
+            sheet.getRange(
+                targetRow,
+                column.SubmittedBy
+            ).getValue()
+        ).trim().toLowerCase();
+
+        const currentStatus = String(
+            sheet.getRange(
+                targetRow,
+                column.Status
+            ).getValue()
+        ).trim().toUpperCase();
+
+        if (
+            owner !== String(session.username).trim().toLowerCase() &&
+            ![
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "You cannot modify this application."
+            );
+        }
+
+        if (currentStatus !== "DRAFT") {
+            throw new Error(
+                "Only draft applications can be updated."
+            );
+        }
+
+        const timestamp = new Date();
+
+        const values = {
+            GuardianName: guardianName,
+            GuardianPhone: guardianPhone,
+            GuardianEmail: guardianEmail,
+            GuardianRelationship: guardianRelationship,
+            GuardianWhatsApp: guardianWhatsApp,
+            GuardianOccupation: guardianOccupation,
+            GuardianAddress: guardianAddress,
+            AdditionalContact: additionalContact,
+            ApplicationStage: "GUARDIAN_INFORMATION",
+            LastUpdatedAt: timestamp
+        };
+
+        Object.keys(values).forEach(header => {
+            sheet.getRange(
+                targetRow,
+                column[header]
+            ).setValue(values[header]);
+        });
+
+        SpreadsheetApp.flush();
+
+        writeAuditLog(
+            session.username,
+            session.role,
+            "ADMISSION_GUARDIAN_DRAFT_SAVED: " + applicationId,
+            "SUCCESS",
+            "",
+            ""
+        );
+
+        return {
+            success: true,
+            applicationId: applicationId,
+            status: "DRAFT",
+            stage: "GUARDIAN_INFORMATION",
+            message: "Parent/guardian information saved successfully."
+        };
+
+    } catch (error) {
+
+        return {
+            success: false,
+            message: error.message
+        };
+
+    } finally {
+
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
+    }
+}
+
+/************************************************
+ * ADMISSION APPLICATION — SAVE ACADEMIC DRAFT
+ ************************************************/
+
+function saveAdmissionAcademicDraft(request) {
+
+    let lock = null;
+
+    try {
+
+        request = request || {};
+
+        const session = getVerifiedSession(request.sessionToken);
+
+        if (!session) {
+            throw new Error("Authentication required.");
+        }
+
+        if (
+            ![
+                ROLES.PARENT,
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "You are not authorized to update academic information."
+            );
+        }
+
+        const applicationId = cleanInput(request.applicationId);
+
+        if (!applicationId) {
+            throw new Error("Application ID is required.");
+        }
+
+        const preferredSection = validateInstitutionalText_(
+            request.preferredSection,
+            "Preferred section",
+            80,
+            false
+        );
+
+        const academicYear = validateInstitutionalText_(
+            request.academicYear,
+            "Academic year",
+            30,
+            true
+        );
+
+        const term = cleanInput(request.term).toUpperCase();
+
+        if (!["TERM 1", "TERM 2", "TERM 3"].includes(term)) {
+            throw new Error("Select a valid academic term.");
+        }
+
+        const academicSession = validateInstitutionalText_(
+            request.session,
+            "Academic session",
+            60,
+            false
+        );
+
+        if (
+            !/^\d{4}(\/\d{4})?$/.test(academicYear) ||
+            (
+                academicYear.includes("/") &&
+                Number(academicYear.split("/")[1]) !==
+                Number(academicYear.split("/")[0]) + 1
+            )
+        ) {
+            throw new Error(
+                "Enter the academic year in YYYY or YYYY/YYYY format."
+            );
+        }
+
+        lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+
+        const sheet = getAdmissionApplicationsSheet_();
+
+        const headers = sheet.getRange(
+            1,
+            1,
+            1,
+            sheet.getLastColumn()
+        ).getValues()[0].map(value => String(value).trim());
+
+        const column = {};
+
+        headers.forEach((header, index) => {
+            column[header] = index + 1;
+        });
+
+        const requiredHeaders = [
+            "ApplicationID",
+            "Status",
+            "SubmittedBy",
+            "PreferredSection",
+            "AcademicYear",
+            "Term",
+            "Session",
+            "ApplicationStage",
+            "LastUpdatedAt"
+        ];
+
+        requiredHeaders.forEach(header => {
+            if (!column[header]) {
+                throw new Error(
+                    "Admissions database is missing the " +
+                    header + " column."
+                );
+            }
+        });
+
+        const lastRow = sheet.getLastRow();
+
+        if (lastRow < 2) {
+            throw new Error("Application draft not found.");
+        }
+
+        const applicationIds = sheet.getRange(
+            2,
+            column.ApplicationID,
+            lastRow - 1,
+            1
+        ).getValues();
+
+        let targetRow = 0;
+
+        for (let i = 0; i < applicationIds.length; i++) {
+
+            if (
+                String(applicationIds[i][0]).trim() === applicationId
+            ) {
+                targetRow = i + 2;
+                break;
+            }
+        }
+
+        if (!targetRow) {
+            throw new Error("Application draft not found.");
+        }
+
+        const owner = String(
+            sheet.getRange(
+                targetRow,
+                column.SubmittedBy
+            ).getValue()
+        ).trim().toLowerCase();
+
+        const currentStatus = String(
+            sheet.getRange(
+                targetRow,
+                column.Status
+            ).getValue()
+        ).trim().toUpperCase();
+
+        if (
+            owner !== String(session.username).trim().toLowerCase() &&
+            ![
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "You cannot modify this application."
+            );
+        }
+
+        if (currentStatus !== "DRAFT") {
+            throw new Error(
+                "Only draft applications can be updated."
+            );
+        }
+
+        const timestamp = new Date();
+
+        const values = {
+            PreferredSection: preferredSection,
+            AcademicYear: academicYear,
+            Term: term,
+            Session: academicSession,
+            ApplicationStage: "ACADEMIC_INFORMATION",
+            LastUpdatedAt: timestamp
+        };
+
+        Object.keys(values).forEach(header => {
+            sheet.getRange(
+                targetRow,
+                column[header]
+            ).setValue(values[header]);
+        });
+
+        SpreadsheetApp.flush();
+
+        writeAuditLog(
+            session.username,
+            session.role,
+            "ADMISSION_ACADEMIC_DRAFT_SAVED: " + applicationId,
+            "SUCCESS",
+            "",
+            ""
+        );
+
+        return {
+            success: true,
+            applicationId: applicationId,
+            status: "DRAFT",
+            stage: "ACADEMIC_INFORMATION",
+            message: "Academic information saved successfully."
+        };
+
+    } catch (error) {
+
+        return {
+            success: false,
+            message: error.message
+        };
+
+    } finally {
+
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
+    }
+}
 
 /************************************************
  * ADMISSIONS — SUBMIT APPLICATION

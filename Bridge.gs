@@ -320,6 +320,27 @@ function bridge(request) {
             () => updateInstitutionalRecordStatus(request)
         );
 
+    case "saveAdmissionApplicationDraft":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => saveAdmissionApplicationDraft(request)
+        );
+
+    case "saveAdmissionGuardianDraft":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => saveAdmissionGuardianDraft(request)
+        );
+
+        case "saveAdmissionAcademicDraft":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => saveAdmissionAcademicDraft(request)
+        );
+
     case "submitAdmissionApplication":
         return captureBridgeAccess_(
             request,
