@@ -656,15 +656,28 @@ function getDashboardActionModule_(action) {
         getInstitutionalRecords: "institutional_management",
         saveInstitutionalRecord: "institutional_management",
         updateInstitutionalRecordStatus: "institutional_management",
+
+        // ADMISSIONS — APPLICATION WIZARD
+        saveAdmissionApplicationDraft: "institutional_management",
+        saveAdmissionGuardianDraft: "institutional_management",
+        saveAdmissionAcademicDraft: "institutional_management",
+        saveAdmissionDocumentsDraft: "institutional_management",
+        finalizeAdmissionApplicationDraft: "institutional_management",
         submitAdmissionApplication: "institutional_management",
-        enrolExistingLearner: "institutional_management",
-        updateLearnerEnrolment: "institutional_management",
-        approveLearnerTransfer: "institutional_management",
+
+        // ADMISSIONS — APPLICATION MANAGEMENT
+        getAdmissionWorkspaceData: "institutional_management",
         getAdmissionApplications: "institutional_management",
         reviewAdmissionApplication: "institutional_management",
+        reviewAdmissionApplicationV2: "institutional_management",
+
+        // LEARNER ENROLMENT
+        enrolExistingLearner: "institutional_management",
+        updateLearnerEnrolment: "institutional_management",
         getLearnerEnrolments: "institutional_management",
 
         // LEARNER TRANSFER SERVICES
+        approveLearnerTransfer: "institutional_management",
         requestLearnerTransfer: "academic_operations",
         getLearnerTransfers: "academic_operations",
         getLearnerTransferHistory: "academic_operations",

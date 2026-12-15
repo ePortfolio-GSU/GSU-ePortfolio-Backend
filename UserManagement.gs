@@ -7024,3 +7024,957 @@ function getLearnerTransferHistory(request) {
         };
     }
 }
+/*******************************************************
+ * GSU ADMISSIONS — CONSOLIDATED WORKFLOW ENGINE
+ *
+ * Adds:
+ * 1. Secure Drive document uploads
+ * 2. Draft application finalisation
+ * 3. Complete application retrieval
+ * 4. Review decisions and decision history
+ *******************************************************/
+
+
+/* =====================================================
+   SHARED ADMISSIONS HELPERS
+===================================================== */
+
+function admissionColumnMap_() {
+
+    const sheet = getAdmissionApplicationsSheet_();
+
+    const headers = sheet.getRange(
+        1, 1, 1, sheet.getLastColumn()
+    ).getValues()[0].map(value => String(value).trim());
+
+    const columns = {};
+
+    headers.forEach((header, index) => {
+        if (header) columns[header] = index + 1;
+    });
+
+    return {
+        sheet: sheet,
+        columns: columns
+    };
+}
+
+
+function admissionFindRow_(sheet, columns, applicationId) {
+
+    if (sheet.getLastRow() < 2) return 0;
+
+    const ids = sheet.getRange(
+        2,
+        columns.ApplicationID,
+        sheet.getLastRow() - 1,
+        1
+    ).getValues();
+
+    for (let i = 0; i < ids.length; i++) {
+
+        if (
+            String(ids[i][0]).trim() ===
+            String(applicationId).trim()
+        ) {
+            return i + 2;
+        }
+    }
+
+    return 0;
+}
+
+
+function admissionParseJSON_(value, fallback) {
+
+    try {
+
+        const parsed = JSON.parse(String(value || ""));
+
+        return Array.isArray(parsed) ? parsed : fallback;
+
+    } catch (error) {
+
+        return fallback;
+    }
+}
+
+
+function admissionDriveFolder_() {
+
+    const properties = PropertiesService.getScriptProperties();
+
+    let folderId = properties.getProperty(
+        "GSU_ADMISSIONS_DRIVE_FOLDER_ID"
+    );
+
+    if (folderId) {
+
+        try {
+            return DriveApp.getFolderById(folderId);
+        } catch (error) {
+            properties.deleteProperty(
+                "GSU_ADMISSIONS_DRIVE_FOLDER_ID"
+            );
+        }
+    }
+
+    const folder = DriveApp.createFolder(
+        "GSU Embakasi Academy - Admission Documents"
+    );
+
+    properties.setProperty(
+        "GSU_ADMISSIONS_DRIVE_FOLDER_ID",
+        folder.getId()
+    );
+
+    return folder;
+}
+
+
+function admissionDateValue_(value) {
+
+    if (!value) return "";
+
+    if (value instanceof Date) {
+        return isNaN(value.getTime())
+            ? ""
+            : value.toISOString();
+    }
+
+    return String(value);
+}
+
+
+/* =====================================================
+   1. SAVE ADMISSION DOCUMENTS
+===================================================== */
+
+function saveAdmissionDocumentsDraft(request) {
+
+    let lock = null;
+    const createdFileIds = [];
+
+    try {
+
+        request = request || {};
+
+        const session = getVerifiedSession(
+            request.sessionToken
+        );
+
+        if (!session) {
+            throw new Error("Authentication required.");
+        }
+
+        if (
+            ![
+                ROLES.PARENT,
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "You are not authorized to upload admission documents."
+            );
+        }
+
+        const applicationId = cleanInput(
+            request.applicationId
+        );
+
+        if (!applicationId) {
+            throw new Error("Application ID is required.");
+        }
+
+        const files = request.documents;
+
+        if (!Array.isArray(files) || !files.length) {
+            throw new Error("Select at least one document.");
+        }
+
+        if (files.length > 8) {
+            throw new Error(
+                "A maximum of eight documents can be uploaded at once."
+            );
+        }
+
+        lock = LockService.getScriptLock();
+        lock.waitLock(20000);
+
+        const data = admissionColumnMap_();
+        const sheet = data.sheet;
+        const columns = data.columns;
+
+        const row = admissionFindRow_(
+            sheet,
+            columns,
+            applicationId
+        );
+
+        if (!row) {
+            throw new Error("Application draft not found.");
+        }
+
+        const owner = String(
+            sheet.getRange(
+                row,
+                columns.SubmittedBy
+            ).getValue()
+        ).trim().toLowerCase();
+
+        const status = String(
+            sheet.getRange(
+                row,
+                columns.Status
+            ).getValue()
+        ).trim().toUpperCase();
+
+        if (
+            owner !== String(session.username).trim().toLowerCase() &&
+            ![
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "You cannot upload documents to this application."
+            );
+        }
+
+        if (status !== "DRAFT") {
+            throw new Error(
+                "Documents can only be added to draft applications."
+            );
+        }
+
+        const existingDocuments = admissionParseJSON_(
+            sheet.getRange(
+                row,
+                columns.DocumentsJSON
+            ).getValue(),
+            []
+        );
+
+        const allowedTypes = {
+            "application/pdf": ".pdf",
+            "image/jpeg": ".jpg",
+            "image/png": ".png"
+        };
+
+        const folder = admissionDriveFolder_();
+        const uploadedDocuments = [];
+
+        files.forEach((item, index) => {
+
+            if (!item || typeof item !== "object") {
+                throw new Error(
+                    "Invalid document at position " + (index + 1)
+                );
+            }
+
+            const documentType = validateInstitutionalText_(
+                item.documentType,
+                "Document type",
+                80,
+                true
+            );
+
+            const originalName = validateInstitutionalText_(
+                item.fileName,
+                "Document filename",
+                150,
+                true
+            );
+
+            const mimeType = cleanInput(
+                item.mimeType
+            ).toLowerCase();
+
+            if (!allowedTypes[mimeType]) {
+                throw new Error(
+                    "Only PDF, JPG and PNG documents are accepted."
+                );
+            }
+
+            const base64 = String(item.base64 || "")
+                .replace(/^data:[^,]+;base64,/, "")
+                .trim();
+
+            if (
+                !base64 ||
+                !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)
+            ) {
+                throw new Error(
+                    "Invalid file data for " + originalName
+                );
+            }
+
+            const bytes = Utilities.base64Decode(base64);
+
+            if (!bytes.length || bytes.length > 5 * 1024 * 1024) {
+                throw new Error(
+                    originalName +
+                    " exceeds the 5 MB document limit or is empty."
+                );
+            }
+
+            const safeName = originalName
+                .replace(/[^\w.-]/g, "_")
+                .replace(/^\.+/, "")
+                .substring(0, 120);
+
+            const timestamp = Utilities.formatDate(
+                new Date(),
+                Session.getScriptTimeZone(),
+                "yyyyMMdd_HHmmss"
+            );
+
+            const storedName =
+                applicationId + "_" +
+                timestamp + "_" +
+                index + "_" +
+                safeName;
+
+            const blob = Utilities.newBlob(
+                bytes,
+                mimeType,
+                storedName
+            );
+
+            const file = folder.createFile(blob);
+
+            createdFileIds.push(file.getId());
+
+            uploadedDocuments.push({
+                documentId: Utilities.getUuid(),
+                documentType: documentType,
+                fileName: originalName,
+                storedFileName: storedName,
+                mimeType: mimeType,
+                fileId: file.getId(),
+                fileUrl: file.getUrl(),
+                uploadedBy: session.username,
+                uploadedAt: new Date().toISOString()
+            });
+
+        });
+
+        const allDocuments = existingDocuments.concat(
+            uploadedDocuments
+        );
+
+        sheet.getRange(
+            row,
+            columns.DocumentsJSON
+        ).setValue(JSON.stringify(allDocuments));
+
+        sheet.getRange(
+            row,
+            columns.ApplicationStage
+        ).setValue("DOCUMENTS");
+
+        sheet.getRange(
+            row,
+            columns.LastUpdatedAt
+        ).setValue(new Date());
+
+        SpreadsheetApp.flush();
+
+        writeAuditLog(
+            session.username,
+            session.role,
+            "ADMISSION_DOCUMENTS_UPLOADED: " + applicationId,
+            "SUCCESS",
+            "",
+            ""
+        );
+
+        return {
+            success: true,
+            applicationId: applicationId,
+            documents: uploadedDocuments,
+            totalDocuments: allDocuments.length,
+            stage: "DOCUMENTS",
+            message: "Admission documents uploaded successfully."
+        };
+
+    } catch (error) {
+
+        createdFileIds.forEach(fileId => {
+            try {
+                DriveApp.getFileById(fileId).setTrashed(true);
+            } catch (cleanupError) {
+                console.error(cleanupError.message);
+            }
+        });
+
+        return {
+            success: false,
+            message: error.message
+        };
+
+    } finally {
+
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
+    }
+}
+
+
+/* =====================================================
+   2. FINALISE AN EXISTING ADMISSION DRAFT
+===================================================== */
+
+function finalizeAdmissionApplicationDraft(request) {
+
+    let lock = null;
+
+    try {
+
+        request = request || {};
+
+        const session = getVerifiedSession(
+            request.sessionToken
+        );
+
+        if (!session) {
+            throw new Error("Authentication required.");
+        }
+
+        if (
+            ![
+                ROLES.PARENT,
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "You are not authorized to submit applications."
+            );
+        }
+
+        const applicationId = cleanInput(
+            request.applicationId
+        );
+
+        if (!applicationId) {
+            throw new Error("Application ID is required.");
+        }
+
+        lock = LockService.getScriptLock();
+        lock.waitLock(20000);
+
+        const data = admissionColumnMap_();
+        const sheet = data.sheet;
+        const columns = data.columns;
+
+        const row = admissionFindRow_(
+            sheet,
+            columns,
+            applicationId
+        );
+
+        if (!row) {
+            throw new Error("Application draft not found.");
+        }
+
+        const owner = String(
+            sheet.getRange(
+                row,
+                columns.SubmittedBy
+            ).getValue()
+        ).trim().toLowerCase();
+
+        const status = String(
+            sheet.getRange(
+                row,
+                columns.Status
+            ).getValue()
+        ).trim().toUpperCase();
+
+        if (
+            owner !== String(session.username).trim().toLowerCase() &&
+            ![
+                ROLES.ICT_ADMIN,
+                ROLES.SCHOOL_ADMIN
+            ].includes(session.role)
+        ) {
+            throw new Error(
+                "You cannot submit this application."
+            );
+        }
+
+        if (status !== "DRAFT") {
+            throw new Error(
+                "This application is no longer a draft."
+            );
+        }
+
+        const requiredValues = [
+            ["ApplicantName", "Student full name"],
+            ["DateOfBirth", "Date of birth"],
+            ["Gender", "Gender"],
+            ["ApplyingForClass", "Class applying for"],
+            ["GuardianName", "Guardian name"],
+            ["GuardianPhone", "Guardian phone"],
+            ["GuardianRelationship", "Guardian relationship"],
+            ["AcademicYear", "Academic year"],
+            ["Term", "Academic term"]
+        ];
+
+        requiredValues.forEach(([header, label]) => {
+
+            if (!columns[header]) {
+                throw new Error(
+                    "Admissions database is missing " + header + "."
+                );
+            }
+
+            const value = sheet.getRange(
+                row,
+                columns[header]
+            ).getValue();
+
+            if (!String(value || "").trim()) {
+                throw new Error(
+                    label + " is required before submission."
+                );
+            }
+        });
+
+        const dateOfBirth = String(
+            sheet.getRange(
+                row,
+                columns.DateOfBirth
+            ).getValue()
+        ).trim();
+
+        const parsedDate = new Date(
+            dateOfBirth + "T00:00:00"
+        );
+
+        if (
+            !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth) ||
+            isNaN(parsedDate.getTime()) ||
+            parsedDate.toISOString().slice(0, 10) !== dateOfBirth ||
+            parsedDate.getTime() >= new Date().getTime()
+        ) {
+            throw new Error("The student's date of birth is invalid.");
+        }
+
+        const guardianEmail = String(
+            sheet.getRange(
+                row,
+                columns.GuardianEmail
+            ).getValue() || ""
+        ).trim();
+
+        if (
+            guardianEmail &&
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guardianEmail)
+        ) {
+            throw new Error("The guardian email address is invalid.");
+        }
+
+        const timestamp = new Date();
+
+        sheet.getRange(
+            row,
+            columns.Status
+        ).setValue("SUBMITTED");
+
+        sheet.getRange(
+            row,
+            columns.ApplicationStage
+        ).setValue("SUBMITTED");
+
+        sheet.getRange(
+            row,
+            columns.LastUpdatedAt
+        ).setValue(timestamp);
+
+        if (columns.ApplicationType && !sheet.getRange(
+            row,
+            columns.ApplicationType
+        ).getValue()) {
+            sheet.getRange(
+                row,
+                columns.ApplicationType
+            ).setValue("NEW_ADMISSION");
+        }
+
+        SpreadsheetApp.flush();
+
+        writeAuditLog(
+            session.username,
+            session.role,
+            "ADMISSION_APPLICATION_SUBMITTED: " + applicationId,
+            "SUCCESS",
+            "",
+            ""
+        );
+
+        return {
+            success: true,
+            applicationId: applicationId,
+            status: "SUBMITTED",
+            stage: "SUBMITTED",
+            message: "Admission application submitted successfully."
+        };
+
+    } catch (error) {
+
+        return {
+            success: false,
+            message: error.message
+        };
+
+    } finally {
+
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
+    }
+}
+
+
+/* =====================================================
+   3. COMPLETE ADMISSIONS WORKSPACE DATA
+===================================================== */
+
+function getAdmissionWorkspaceData(request) {
+
+    try {
+
+        request = request || {};
+
+        getInstitutionalAdministrator_(request);
+
+        const data = admissionColumnMap_();
+        const sheet = data.sheet;
+        const columns = data.columns;
+
+        const lastRow = sheet.getLastRow();
+
+        if (lastRow < 2) {
+            return {
+                success: true,
+                applications: [],
+                summary: {
+                    total: 0,
+                    drafts: 0,
+                    submitted: 0,
+                    underReview: 0,
+                    accepted: 0,
+                    rejected: 0,
+                    waitlisted: 0,
+                    enrolled: 0
+                }
+            };
+        }
+
+        const rows = sheet.getRange(
+            2,
+            1,
+            lastRow - 1,
+            sheet.getLastColumn()
+        ).getValues();
+
+        const applications = rows.map(row => {
+
+            const value = header => {
+                return columns[header]
+                    ? row[columns[header] - 1]
+                    : "";
+            };
+
+            return {
+
+                applicationId: String(value("ApplicationID") || ""),
+                applicantName: String(value("ApplicantName") || ""),
+                dateOfBirth: admissionDateValue_(value("DateOfBirth")),
+                gender: String(value("Gender") || ""),
+                applyingForClass: String(value("ApplyingForClass") || ""),
+                previousSchool: String(value("PreviousSchool") || ""),
+                notes: String(value("Notes") || ""),
+
+                nationality: String(value("Nationality") || ""),
+                religion: String(value("Religion") || ""),
+                healthCondition: String(value("HealthCondition") || ""),
+                bloodGroup: String(value("BloodGroup") || ""),
+
+                guardianName: String(value("GuardianName") || ""),
+                guardianRelationship: String(value("GuardianRelationship") || ""),
+                guardianPhone: String(value("GuardianPhone") || ""),
+                guardianEmail: String(value("GuardianEmail") || ""),
+                guardianWhatsApp: String(value("GuardianWhatsApp") || ""),
+                guardianOccupation: String(value("GuardianOccupation") || ""),
+                guardianAddress: String(value("GuardianAddress") || ""),
+                additionalContact: String(value("AdditionalContact") || ""),
+
+                preferredSection: String(value("PreferredSection") || ""),
+                academicYear: String(value("AcademicYear") || ""),
+                term: String(value("Term") || ""),
+                academicSession: String(value("Session") || ""),
+
+                status: String(value("Status") || ""),
+                applicationStage: String(value("ApplicationStage") || ""),
+                applicationType: String(value("ApplicationType") || ""),
+                assignedTo: String(value("AssignedTo") || ""),
+
+                submittedBy: String(value("SubmittedBy") || ""),
+                submittedAt: admissionDateValue_(value("SubmittedAt")),
+                reviewedBy: String(value("ReviewedBy") || ""),
+                reviewedAt: admissionDateValue_(value("ReviewedAt")),
+                lastUpdatedAt: admissionDateValue_(value("LastUpdatedAt")),
+
+                applicationFee: value("ApplicationFee") || "",
+                paymentMethod: String(value("PaymentMethod") || ""),
+                transactionId: String(value("TransactionID") || ""),
+                paymentDate: admissionDateValue_(value("PaymentDate")),
+                paymentStatus: String(value("PaymentStatus") || ""),
+
+                interviewDate: admissionDateValue_(value("InterviewDate")),
+                interviewTime: String(value("InterviewTime") || ""),
+
+                studentPhotoFileId: String(value("StudentPhotoFileID") || ""),
+                studentPhotoUrl: String(value("StudentPhotoURL") || ""),
+
+                documents: admissionParseJSON_(
+                    value("DocumentsJSON"),
+                    []
+                ),
+
+                decisionHistory: admissionParseJSON_(
+                    value("DecisionHistoryJSON"),
+                    []
+                ),
+
+                internalNotes: admissionParseJSON_(
+                    value("InternalNotesJSON"),
+                    []
+                ),
+
+                learnerUsername: String(value("LearnerUsername") || ""),
+                enrolmentId: String(value("EnrolmentID") || ""),
+                admittedAt: admissionDateValue_(value("AdmittedAt"))
+
+            };
+
+        }).filter(application => application.applicationId);
+
+        applications.sort((a, b) => {
+            return String(b.submittedAt).localeCompare(
+                String(a.submittedAt)
+            );
+        });
+
+        const summary = {
+            total: applications.length,
+            drafts: 0,
+            submitted: 0,
+            underReview: 0,
+            accepted: 0,
+            rejected: 0,
+            waitlisted: 0,
+            enrolled: 0
+        };
+
+        applications.forEach(application => {
+
+            const status = String(
+                application.status
+            ).toUpperCase();
+
+            if (status === "DRAFT") summary.drafts++;
+            if (status === "SUBMITTED") summary.submitted++;
+            if (status === "UNDER_REVIEW") summary.underReview++;
+            if (status === "ACCEPTED") summary.accepted++;
+            if (status === "REJECTED") summary.rejected++;
+            if (status === "WAITLISTED") summary.waitlisted++;
+
+            if (
+                application.learnerUsername ||
+                application.enrolmentId
+            ) {
+                summary.enrolled++;
+            }
+        });
+
+        return {
+            success: true,
+            applications: applications,
+            summary: summary,
+            generatedAt: new Date().toISOString()
+        };
+
+    } catch (error) {
+
+        return {
+            success: false,
+            message: error.message
+        };
+    }
+}
+
+
+/* =====================================================
+   4. REVIEW APPLICATION WITH DECISION HISTORY
+===================================================== */
+
+function reviewAdmissionApplicationV2(request) {
+
+    let lock = null;
+
+    try {
+
+        request = request || {};
+
+        const session = getInstitutionalAdministrator_(request);
+
+        const applicationId = cleanInput(
+            request.applicationId
+        );
+
+        const decision = cleanInput(
+            request.status
+        ).toUpperCase();
+
+        const note = validateInstitutionalText_(
+            request.note,
+            "Review note",
+            1500,
+            false
+        );
+
+        if (!applicationId) {
+            throw new Error("Application ID is required.");
+        }
+
+        if (
+            ![
+                "UNDER_REVIEW",
+                "ACCEPTED",
+                "REJECTED",
+                "WAITLISTED"
+            ].includes(decision)
+        ) {
+            throw new Error("Invalid admission review decision.");
+        }
+
+        lock = LockService.getScriptLock();
+        lock.waitLock(20000);
+
+        const data = admissionColumnMap_();
+        const sheet = data.sheet;
+        const columns = data.columns;
+
+        const row = admissionFindRow_(
+            sheet,
+            columns,
+            applicationId
+        );
+
+        if (!row) {
+            throw new Error("Admission application not found.");
+        }
+
+        const currentStatus = String(
+            sheet.getRange(
+                row,
+                columns.Status
+            ).getValue()
+        ).trim().toUpperCase();
+
+        if (
+            !["SUBMITTED", "UNDER_REVIEW"].includes(currentStatus)
+        ) {
+            throw new Error(
+                "Only submitted or under-review applications can be reviewed."
+            );
+        }
+
+        const timestamp = new Date();
+
+        const history = admissionParseJSON_(
+            sheet.getRange(
+                row,
+                columns.DecisionHistoryJSON
+            ).getValue(),
+            []
+        );
+
+        history.push({
+            previousStatus: currentStatus,
+            newStatus: decision,
+            decisionNote: note,
+            reviewedBy: session.username,
+            reviewedAt: timestamp.toISOString()
+        });
+
+        sheet.getRange(
+            row,
+            columns.Status
+        ).setValue(decision);
+
+        sheet.getRange(
+            row,
+            columns.ApplicationStage
+        ).setValue(decision);
+
+        sheet.getRange(
+            row,
+            columns.ReviewedBy
+        ).setValue(session.username);
+
+        sheet.getRange(
+            row,
+            columns.ReviewedAt
+        ).setValue(timestamp);
+
+        sheet.getRange(
+            row,
+            columns.DecisionHistoryJSON
+        ).setValue(JSON.stringify(history));
+
+        sheet.getRange(
+            row,
+            columns.LastUpdatedAt
+        ).setValue(timestamp);
+
+        SpreadsheetApp.flush();
+
+        writeAuditLog(
+            session.username,
+            session.role,
+            "ADMISSION_APPLICATION_REVIEWED: " + applicationId,
+            currentStatus + " -> " + decision,
+            "",
+            ""
+        );
+
+        return {
+            success: true,
+            applicationId: applicationId,
+            previousStatus: currentStatus,
+            status: decision,
+            decisionHistory: history,
+            message: "Admission application review saved."
+        };
+
+    } catch (error) {
+
+        return {
+            success: false,
+            message: error.message
+        };
+
+    } finally {
+
+        if (lock && lock.hasLock()) {
+            lock.releaseLock();
+        }
+    }
+}

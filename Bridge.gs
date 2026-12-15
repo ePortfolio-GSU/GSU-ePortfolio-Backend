@@ -320,6 +320,10 @@ function bridge(request) {
             () => updateInstitutionalRecordStatus(request)
         );
 
+    /****************************************
+     * ADMISSIONS — APPLICATION WIZARD
+     ****************************************/
+
     case "saveAdmissionApplicationDraft":
         return captureBridgeAccess_(
             request,
@@ -334,11 +338,37 @@ function bridge(request) {
             () => saveAdmissionGuardianDraft(request)
         );
 
-        case "saveAdmissionAcademicDraft":
+    case "saveAdmissionAcademicDraft":
         return captureBridgeAccess_(
             request,
             action,
             () => saveAdmissionAcademicDraft(request)
+        );
+
+    case "saveAdmissionDocumentsDraft":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => saveAdmissionDocumentsDraft(request)
+        );
+
+    case "finalizeAdmissionApplicationDraft":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => finalizeAdmissionApplicationDraft(request)
+        );
+
+
+    /****************************************
+     * ADMISSIONS — APPLICATION MANAGEMENT
+     ****************************************/
+
+    case "getAdmissionWorkspaceData":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => getAdmissionWorkspaceData(request)
         );
 
     case "submitAdmissionApplication":
@@ -348,11 +378,98 @@ function bridge(request) {
             () => submitAdmissionApplication(request)
         );
 
+    case "reviewAdmissionApplication":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => reviewAdmissionApplication(request)
+        );
+
+    case "reviewAdmissionApplicationV2":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => reviewAdmissionApplicationV2(request)
+        );
+
+    case "getAdmissionApplications":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => getAdmissionApplications(request)
+        );
+
+
+    /****************************************
+     * LEARNER ENROLMENT
+     ****************************************/
+
     case "enrolExistingLearner":
         return captureBridgeAccess_(
             request,
             action,
             () => enrolExistingLearner(request)
+        );
+
+    case "updateLearnerEnrolment":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => updateLearnerEnrolment(request)
+        );
+
+    case "getLearnerEnrolments":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => getLearnerEnrolments(request)
+        );
+
+
+    /****************************************
+     * LEARNER TRANSFERS
+     ****************************************/
+
+    case "requestLearnerTransfer":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => requestLearnerTransfer(request)
+        );
+
+    case "forwardLearnerTransfer":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => forwardLearnerTransfer(request)
+        );
+
+    case "approveLearnerTransfer":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => approveLearnerTransfer(request)
+        );
+
+    case "decideLearnerTransferClassManager":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => decideLearnerTransferClassManager(request)
+        );
+
+    case "getLearnerTransfers":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => getLearnerTransfers(request)
+        );
+
+    case "getLearnerTransferHistory":
+        return captureBridgeAccess_(
+            request,
+            action,
+            () => getLearnerTransferHistory(request)
         );
 
         case "updateLearnerEnrolment":
